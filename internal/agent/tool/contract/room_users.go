@@ -1,7 +1,6 @@
 package contract
 
+import "zenbot/internal/agent/room"
+
 // RoomUserSnapshot is the shared, immutable-at-return managed room user view.
-type RoomUserSnapshot struct {
-	Room  string
-	Users []string
-}
+type RoomUserSnapshot = room.UserSnapshot

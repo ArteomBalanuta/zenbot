@@ -30,7 +30,7 @@ func (m InvocationMode) Valid() bool {
 func (m InvocationMode) RequiresReply() bool { return m == DIRECT || m == VIBE || m == MENTION }
 
 // Capability is an extensible capability name. Membership is exact set membership.
-type Capability string
+type Capability = string
 
 const (
 	DynamicSQL         Capability = "DYNAMIC_SQL"

@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS agent_tool_memory (
 CREATE TABLE IF NOT EXISTS agent_memory_summary (
   identity_key TEXT PRIMARY KEY NOT NULL, content TEXT NOT NULL,
   covered_through_id INTEGER NOT NULL, fingerprint TEXT NOT NULL,
-  created_on INTEGER NOT NULL, expires_on INTEGER NOT NULL
+  created_on INTEGER NOT NULL, expires_on INTEGER NOT NULL,
+  coverage_version INTEGER NOT NULL DEFAULT 0 CHECK (coverage_version IN (0, 1)),
+  covered_message_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_messages_trip_created_on ON messages (trip, created_on DESC);

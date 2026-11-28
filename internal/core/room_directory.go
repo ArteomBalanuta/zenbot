@@ -4,11 +4,11 @@ import (
 	"strings"
 	"sync"
 
-	"zenbot/internal/agent/tool/contract"
+	"zenbot/internal/agent/room"
 )
 
 // RoomUserSnapshot is an immutable-at-return snapshot of a managed room's users.
-type RoomUserSnapshot = contract.RoomUserSnapshot
+type RoomUserSnapshot = room.UserSnapshot
 
 // RoomUserDirectory provides read-only managed-room user snapshots.
 type RoomUserDirectory interface {

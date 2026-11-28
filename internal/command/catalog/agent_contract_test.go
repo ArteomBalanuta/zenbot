@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	agentcontract "zenbot/internal/agent/tool/contract"
+	agentcontract "github.com/ArteomBalanuta/pastor/contract"
 )
 
 func TestPrefixContractSupportsMultipleTokensAndInspection(t *testing.T) {

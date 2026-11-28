@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	agentcontract "zenbot/internal/agent/tool/contract"
+	agentcontract "github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/model"
 )
 

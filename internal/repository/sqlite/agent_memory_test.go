@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"zenbot/internal/repository"
@@ -100,7 +101,7 @@ func TestAgentMemorySummaryRepositoryRoundTripsLatestUnexpiredSummary(t *testing
 		t.Fatal(err)
 	}
 	got, err := db.LoadAgentMemorySummary(ctx, want.IdentityKey, 150)
-	if err != nil || got == nil || *got != want {
+	if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("summary=%#v err=%v", got, err)
 	}
 	expired, err := db.LoadAgentMemorySummary(ctx, want.IdentityKey, 200)
