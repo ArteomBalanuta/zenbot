@@ -46,9 +46,7 @@ func TestProviderToolLoopEvaluation(t *testing.T) {
 	}
 	// Suppress provider logs that might include a private endpoint on transport
 	// failure. The explicit evaluation log below never includes config secrets.
-	previousLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	providerEvalQuietLogs(t)
 	path := os.Getenv("ZENBOT_PROVIDER_EVAL_CONFIG")
 	if path == "" {
 		path = "../../config.toml"
@@ -400,6 +398,22 @@ func (c *providerEvalClient) resolveCallIDs(messages []llm.LlmMessage) {
 	}
 	if len(carried) == 0 {
 		return
+	}
+	// Effective IDs are unique within a turn. A carried message whose IDs a
+	// resolved round already holds is an earlier batch, not evidence for a
+	// round the runtime refused before execution.
+	held := map[string]bool{}
+	for _, round := range c.rounds {
+		if round.idsResolved {
+			for _, call := range round.Calls {
+				held[call.ID] = true
+			}
+		}
+	}
+	for _, call := range carried {
+		if held[call.ID()] {
+			return
+		}
 	}
 	for index := len(c.rounds) - 1; index >= 0; index-- {
 		round := &c.rounds[index]

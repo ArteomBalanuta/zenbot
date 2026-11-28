@@ -661,21 +661,81 @@ func TestCapabilityOfflineBridgeRecordsEffectiveCallIDs(t *testing.T) {
 	}
 }
 
-func TestCapabilityOfflineBridgeKeepsProviderIDsForCallsNeverSentBack(t *testing.T) {
-	// The turn ends on the round whose calls would be reported: no later
-	// request carries them, so the provider's own IDs stay.
-	provider := capabilityOfflineNewProvider(t, capabilityOfflineToolRound([3]string{"only", "saturn_ping", `{}`}))
-	result := capabilityOfflineBridge(t, capabilityOfflineCase("unreported_calls", "Ping.", provider.server.URL, nil), "")
+// capabilityOfflineToolRoundLength is a tool-call response cut off by the
+// output limit, which the runtime refuses before executing anything.
+func capabilityOfflineToolRoundLength(call [3]string) string {
+	return strings.Replace(capabilityOfflineToolRound(call), `"finish_reason":"tool_calls"`, `"finish_reason":"length"`, 1)
+}
+
+// capabilityOfflineCallIDs returns the ids of the calls of one decoded round.
+func capabilityOfflineCallIDs(round map[string]any) []string {
+	var ids []string
+	items, _ := round["calls"].([]any)
+	for _, item := range items {
+		call, _ := item.(map[string]any)
+		id, _ := call["id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestCapabilityOfflineBridgeKeepsProviderIDOfRefusedCallsThatNeverReappear(t *testing.T) {
+	// The only tool round is refused before execution: no later request carries
+	// its calls, so the provider's own ID stays and no result is linked to it.
+	provider := capabilityOfflineNewProvider(t, capabilityOfflineToolRoundLength([3]string{"refused", "saturn_ping", `{}`}), capabilityOfflineFinal(`{}`))
+	result := capabilityOfflineBridge(t, capabilityOfflineCase("refused_only", "Ping.", provider.server.URL, nil), "")
 	rounds := capabilityOfflineRounds(t, result)
-	if len(rounds) == 0 {
-		t.Fatal("no rounds recorded")
+	if len(rounds) < 2 {
+		t.Fatalf("rounds = %d; want the refused round and a later one", len(rounds))
 	}
-	calls, _ := rounds[0]["calls"].([]any)
-	if len(calls) != 1 {
-		t.Fatalf("round 0 calls = %v; want the one sent", rounds[0]["calls"])
+	if ids := capabilityOfflineCallIDs(rounds[0]); capabilityOfflineJSON(ids) != `["refused"]` {
+		t.Errorf("round 0 call ids = %v; want the provider's own [refused]", ids)
 	}
-	if call, _ := calls[0].(map[string]any); call["id"] != "only" {
-		t.Errorf("call id = %v; want the provider's own %q", call["id"], "only")
+	for index, round := range rounds {
+		if observations := capabilityOfflineObservations(t, round); len(observations) != 0 {
+			t.Errorf("round %d reports results %v for calls that never ran", index, observations)
+		}
+	}
+}
+
+func TestCapabilityOfflineBridgeDoesNotBorrowEarlierIDsForRefusedBatch(t *testing.T) {
+	list := func(id, room string) [3]string { return [3]string{id, "saturn_list", `{"room":"` + room + `"}`} }
+	provider := capabilityOfflineNewProvider(t,
+		capabilityOfflineToolRound(list("a", "alpha")),
+		capabilityOfflineToolRoundLength(list("b", "beta")),
+		capabilityOfflineToolRound(list("c", "beta")),
+		capabilityOfflineFinal(`{}`),
+	)
+	result := capabilityOfflineBridge(t, capabilityOfflineCase("refused_between", "List alpha and beta.", provider.server.URL, map[string]any{
+		"rooms": map[string]any{"alpha": []string{"a1"}, "beta": []string{"b1", "b2"}},
+	}), "")
+	rounds := capabilityOfflineRounds(t, result)
+	if len(rounds) != 4 {
+		t.Fatalf("rounds = %d; want 4", len(rounds))
+	}
+	var ids []string
+	for index, want := range []string{`["a"]`, `["b"]`, `["c"]`, `null`} {
+		got := capabilityOfflineCallIDs(rounds[index])
+		ids = append(ids, got...)
+		if capabilityOfflineJSON(got) != want {
+			t.Errorf("round %d call ids = %v; want %s", index, got, want)
+		}
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Errorf("call id %q appears twice in the trace", id)
+		}
+		seen[id] = true
+	}
+	reported := map[string]bool{}
+	for _, round := range rounds {
+		for id := range capabilityOfflineObservations(t, round) {
+			reported[id] = true
+		}
+	}
+	if reported["b"] || !reported["a"] || !reported["c"] || len(reported) != 2 {
+		t.Errorf("tool results reported for %v; want exactly the calls that ran, a and c", reported)
 	}
 }
 
