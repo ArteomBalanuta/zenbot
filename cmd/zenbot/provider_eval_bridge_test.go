@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -83,9 +81,7 @@ func TestAgentCapabilityBridge(t *testing.T) {
 		return
 	}
 
-	previousLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	providerEvalQuietLogs(t)
 
 	resolved, configError := capabilityConfig(testCase)
 	if configError != "" {

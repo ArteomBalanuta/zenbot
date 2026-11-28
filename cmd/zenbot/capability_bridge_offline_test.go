@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -553,10 +555,217 @@ func TestCapabilityOfflineBridgeReportsSuppressedReply(t *testing.T) {
 		"provider_calls": `2`, "commands": `["weather Tokyo"]`, "answer": `"[[SATURN_NO_REPLY]]"`,
 		"suppressed": `true`, "should_reply": `false`, "finalizer_ok": `true`, "tool_attempted": `true`,
 	})
-	// final_text is Result.Text. For a reply the tools already delivered that
-	// is the runtime's record of the delivery, never the silence marker.
-	if text, ok := result["final_text"].(string); !ok || strings.Contains(text, "[[SATURN_NO_REPLY]]") {
-		t.Errorf("final_text = %v; want text without the silence marker", result["final_text"])
+	// A suppressed turn has no final reply: Result.Text is only the runtime's
+	// record of the delivery, which stays visible in the tool results.
+	capabilityOfflineWant(t, result, map[string]string{"final_text": `""`})
+	rounds := capabilityOfflineRounds(t, result)
+	if len(rounds) != 2 {
+		t.Fatalf("rounds = %d; want 2", len(rounds))
+	}
+	delivered := capabilityOfflineObservations(t, rounds[1])["weather"]
+	if delivered == nil || !strings.Contains(capabilityOfflineJSON(delivered), "clear, 24") {
+		t.Errorf("the delivered weather output is not visible in the tool results: %v", delivered)
+	}
+}
+
+// capabilityOfflineTraceIDs checks that every call id of the trace is
+// nonempty, unique, and the call_id of exactly one recorded tool result, and
+// returns the call ids in order.
+func capabilityOfflineTraceIDs(t *testing.T, result map[string]any) []string {
+	t.Helper()
+	rounds := capabilityOfflineRounds(t, result)
+	var ids []string
+	seen := map[string]bool{}
+	for index, round := range rounds {
+		items, _ := round["calls"].([]any)
+		for _, item := range items {
+			call, _ := item.(map[string]any)
+			id, _ := call["id"].(string)
+			if id == "" || seen[id] {
+				t.Errorf("round %d call id %q is blank or repeated in the trace", index, id)
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	reported := map[string]bool{}
+	for _, round := range rounds {
+		for id := range capabilityOfflineObservations(t, round) {
+			reported[id] = true
+		}
+	}
+	for _, id := range ids {
+		if !reported[id] {
+			t.Errorf("call id %q has no tool result reported under it; results: %v", id, reported)
+		}
+	}
+	if len(reported) != len(ids) {
+		t.Errorf("%d tool results for %d calls", len(reported), len(ids))
+	}
+	return ids
+}
+
+func TestCapabilityOfflineBridgeRecordsEffectiveCallIDs(t *testing.T) {
+	ping := func(id string) [3]string { return [3]string{id, "saturn_ping", `{}`} }
+	weather := func(id string) [3]string { return [3]string{id, "saturn_weather", `{"location":"Tokyo"}`} }
+	tests := []struct {
+		name      string
+		responses []string
+		sent      []string // when set, the trace must hold exactly these ids
+	}{
+		{"blank id", []string{capabilityOfflineToolRound(ping("")), capabilityOfflineFinal(`{}`)}, nil},
+		{"blank id among several", []string{capabilityOfflineToolRound(ping("first"), weather("")), capabilityOfflineFinal(`{}`)}, nil},
+		{"reused id", []string{capabilityOfflineToolRound(ping("same")), capabilityOfflineToolRound(weather("same")), capabilityOfflineFinal(`{}`)}, nil},
+		{"unique ids", []string{capabilityOfflineToolRound(ping("alpha")), capabilityOfflineToolRound(weather("beta")), capabilityOfflineFinal(`{}`)}, []string{"alpha", "beta"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			provider := capabilityOfflineNewProvider(t, test.responses...)
+			result := capabilityOfflineBridge(t, capabilityOfflineCase("effective_ids", "Ping, then check the weather.", provider.server.URL, map[string]any{
+				"weather": map[string]any{"Tokyo": map[string]any{"message": "clear"}},
+			}), "")
+			ids := capabilityOfflineTraceIDs(t, result)
+			if len(ids) == 0 {
+				t.Fatal("the trace holds no calls")
+			}
+			if test.sent != nil && capabilityOfflineJSON(ids) != capabilityOfflineJSON(test.sent) {
+				t.Errorf("call ids = %v; want exactly the provider's %v", ids, test.sent)
+			}
+			// The ids come from the requests sent: each one is carried by the
+			// assistant message of a later request.
+			requests, _ := provider.received()
+			wired := map[string]bool{}
+			for _, body := range requests {
+				var wire struct {
+					Messages []struct {
+						ToolCalls []struct {
+							ID string `json:"id"`
+						} `json:"tool_calls"`
+					} `json:"messages"`
+				}
+				if err := json.Unmarshal(body, &wire); err != nil {
+					t.Fatal(err)
+				}
+				for _, message := range wire.Messages {
+					for _, call := range message.ToolCalls {
+						wired[call.ID] = true
+					}
+				}
+			}
+			for _, id := range ids {
+				if !wired[id] {
+					t.Errorf("call id %q never appeared in a request sent to the provider", id)
+				}
+			}
+		})
+	}
+}
+
+// capabilityOfflineToolRoundLength is a tool-call response cut off by the
+// output limit, which the runtime refuses before executing anything.
+func capabilityOfflineToolRoundLength(call [3]string) string {
+	return strings.Replace(capabilityOfflineToolRound(call), `"finish_reason":"tool_calls"`, `"finish_reason":"length"`, 1)
+}
+
+// capabilityOfflineCallIDs returns the ids of the calls of one decoded round.
+func capabilityOfflineCallIDs(round map[string]any) []string {
+	var ids []string
+	items, _ := round["calls"].([]any)
+	for _, item := range items {
+		call, _ := item.(map[string]any)
+		id, _ := call["id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestCapabilityOfflineBridgeKeepsProviderIDOfRefusedCallsThatNeverReappear(t *testing.T) {
+	// The only tool round is refused before execution: no later request carries
+	// its calls, so the provider's own ID stays and no result is linked to it.
+	provider := capabilityOfflineNewProvider(t, capabilityOfflineToolRoundLength([3]string{"refused", "saturn_ping", `{}`}), capabilityOfflineFinal(`{}`))
+	result := capabilityOfflineBridge(t, capabilityOfflineCase("refused_only", "Ping.", provider.server.URL, nil), "")
+	rounds := capabilityOfflineRounds(t, result)
+	if len(rounds) < 2 {
+		t.Fatalf("rounds = %d; want the refused round and a later one", len(rounds))
+	}
+	if ids := capabilityOfflineCallIDs(rounds[0]); capabilityOfflineJSON(ids) != `["refused"]` {
+		t.Errorf("round 0 call ids = %v; want the provider's own [refused]", ids)
+	}
+	for index, round := range rounds {
+		if observations := capabilityOfflineObservations(t, round); len(observations) != 0 {
+			t.Errorf("round %d reports results %v for calls that never ran", index, observations)
+		}
+	}
+}
+
+func TestCapabilityOfflineBridgeDoesNotBorrowEarlierIDsForRefusedBatch(t *testing.T) {
+	list := func(id, room string) [3]string { return [3]string{id, "saturn_list", `{"room":"` + room + `"}`} }
+	provider := capabilityOfflineNewProvider(t,
+		capabilityOfflineToolRound(list("a", "alpha")),
+		capabilityOfflineToolRoundLength(list("b", "beta")),
+		capabilityOfflineToolRound(list("c", "beta")),
+		capabilityOfflineFinal(`{}`),
+	)
+	result := capabilityOfflineBridge(t, capabilityOfflineCase("refused_between", "List alpha and beta.", provider.server.URL, map[string]any{
+		"rooms": map[string]any{"alpha": []string{"a1"}, "beta": []string{"b1", "b2"}},
+	}), "")
+	rounds := capabilityOfflineRounds(t, result)
+	if len(rounds) != 4 {
+		t.Fatalf("rounds = %d; want 4", len(rounds))
+	}
+	var ids []string
+	for index, want := range []string{`["a"]`, `["b"]`, `["c"]`, `null`} {
+		got := capabilityOfflineCallIDs(rounds[index])
+		ids = append(ids, got...)
+		if capabilityOfflineJSON(got) != want {
+			t.Errorf("round %d call ids = %v; want %s", index, got, want)
+		}
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Errorf("call id %q appears twice in the trace", id)
+		}
+		seen[id] = true
+	}
+	reported := map[string]bool{}
+	for _, round := range rounds {
+		for id := range capabilityOfflineObservations(t, round) {
+			reported[id] = true
+		}
+	}
+	if reported["b"] || !reported["a"] || !reported["c"] || len(reported) != 2 {
+		t.Errorf("tool results reported for %v; want exactly the calls that ran, a and c", reported)
+	}
+}
+
+func TestCapabilityOfflineBridgeRestoresStandardLogging(t *testing.T) {
+	var sink bytes.Buffer
+	previousWriter, previousFlags, previousLogger := log.Writer(), log.Flags(), slog.Default()
+	t.Cleanup(func() {
+		slog.SetDefault(previousLogger)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+	log.SetOutput(&sink)
+	log.SetFlags(log.Lshortfile)
+	installed := slog.Default()
+
+	provider := capabilityOfflineNewProvider(t, capabilityOfflineFinal(`{}`))
+	// The bridge's cleanup runs when its test ends, so run it as a subtest.
+	t.Run("bridge", func(t *testing.T) {
+		capabilityOfflineBridge(t, capabilityOfflineCase("log_restore", "Answer.", provider.server.URL, nil), "")
+	})
+
+	if slog.Default() != installed {
+		t.Error("the slog default was not restored")
+	}
+	if log.Flags() != log.Lshortfile {
+		t.Errorf("log flags = %d; want %d", log.Flags(), log.Lshortfile)
+	}
+	log.Print("after the bridge")
+	if !strings.Contains(sink.String(), "after the bridge") {
+		t.Errorf("log output after the bridge did not reach the writer installed before it: %q", sink.String())
 	}
 }
 
