@@ -19,7 +19,7 @@ import (
 type Config struct{ Path string }
 type Database struct{ DB *sql.DB }
 
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 
 // Open opens a local database and atomically installs or upgrades its schema.
 func Open(ctx context.Context, c Config) (*Database, error) {
@@ -111,6 +111,9 @@ func bootstrap(ctx context.Context, db *sql.DB) (err error) {
 		return err
 	}
 	if err = upgradeSummaryIdentity(ctx, tx); err != nil {
+		return err
+	}
+	if err = upgradeSummaryCoverage(ctx, tx); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
@@ -311,6 +314,20 @@ func upgradeSummaryIdentity(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("SQLite summary identity upgrade: %w", err)
 		}
+	}
+	return nil
+}
+
+// upgradeSummaryCoverage adds exact summary coverage to a table created before
+// schema version 6. It runs after the identity rebuild, which recreates the
+// legacy table without these columns. Existing summaries become coverage
+// version 0 with no covered IDs, so they never hide raw messages.
+func upgradeSummaryCoverage(ctx context.Context, tx *sql.Tx) error {
+	if err := ensureColumn(ctx, tx, "agent_memory_summary", "coverage_version", `INTEGER NOT NULL DEFAULT 0 CHECK (coverage_version IN (0, 1))`); err != nil {
+		return fmt.Errorf("SQLite summary coverage upgrade: %w", err)
+	}
+	if err := ensureColumn(ctx, tx, "agent_memory_summary", "covered_message_ids", `TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return fmt.Errorf("SQLite summary coverage upgrade: %w", err)
 	}
 	return nil
 }
