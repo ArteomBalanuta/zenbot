@@ -176,7 +176,7 @@ func TestInventoryDescriptorFailureFailsComposition(t *testing.T) {
 	}
 }
 
-func TestInventoryDuplicatePrimaryIntentFailsTurnNamingBothTools(t *testing.T) {
+func TestInventoryDuplicatePrimaryIntentFailsCompositionNamingBothTools(t *testing.T) {
 	outcome := agentharness.Run(context.Background(), agentharness.Script{
 		Tools: []pastor.Tool{
 			inventoryTool{name: "managed_presence", primaryIntent: "room_presence"},

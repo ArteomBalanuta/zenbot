@@ -172,7 +172,7 @@ def grade_evidence(case: dict[str, Any], summary: dict[str, Any]) -> Grade:
     if summary.get("error"):
         failures.append(f"loop error: {summary['error']}")
     if not summary.get("finalizer_ok", False):
-        failures.append("final response was rejected by the production finalizer")
+        failures.append("the turn failed or its final response was rejected")
     if not rounds or not any(item.get("answer") for item in rounds):
         failures.append("no observable final provider round")
     if summary.get("suppressed", False) or not summary.get("should_reply", False):

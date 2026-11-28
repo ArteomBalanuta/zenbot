@@ -44,7 +44,7 @@ func TestSaturnAgentModerationReviewOffersOnlyMuteAndNativeReads(t *testing.T) {
 	}
 	got := append([]string(nil), outcome.Offered[0]...)
 	sort.Strings(got)
-	// Pastor adds its own read_tool_result helper whenever a read tool is offered.
+	// Pastor adds its own read_tool_result helper to every request inventory.
 	if want := []string{"read_tool_result", "room_users", "saturn_mute", "user_message_history"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("review offered %v, want %v", got, want)
 	}
