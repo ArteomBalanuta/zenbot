@@ -18,6 +18,13 @@ CONTAINER_PROFILING_PORT ?= 6060
 PROFILE_SECONDS ?= 30
 STOP_TIMEOUT ?= 30
 TARGET_DIR ?= $(CURDIR)/target
+# The Pastor agent library is a private Go module. Local go commands fetch it
+# with your own git credentials; the image build needs a read-only token in the
+# environment variable named by PASTOR_TOKEN_ENV.
+PASTOR_MODULE := github.com/ArteomBalanuta/pastor
+PASTOR_TOKEN_ENV ?= PASTOR_READ_TOKEN
+comma := ,
+export GOPRIVATE := $(if $(GOPRIVATE),$(GOPRIVATE)$(comma))$(PASTOR_MODULE)
 
 .PHONY: help fmt format-check vet test check compile build prepare run start stop restart rm rmi clean rebuild logs shell ps status fresh-db db-check backup-db profile-goroutines profile-block profile-mutex profile-cpu
 
@@ -26,6 +33,7 @@ help:
 		"make check     - Check formatting, vet, and run all Go tests" \
 		"make compile   - Build the local target/zenbot binary" \
 		"make build     - Build the self-contained Docker image" \
+		"                 Needs a read-only Pastor token in PASTOR_READ_TOKEN" \
 		"make run       - Recreate and run the container in detached mode" \
 		"                 Uses ignored config.toml when present, otherwise config.example.toml" \
 		"                 Loads ignored .env when present; agent/profiling overrides win over TOML" \
@@ -67,7 +75,7 @@ compile:
 	$(GO) build -trimpath -o "$(TARGET_DIR)/zenbot" ./cmd/zenbot
 
 build:
-	$(DOCKER) build --pull -t "$(IMAGE_NAME)" .
+	$(DOCKER) build --pull $(if $($(PASTOR_TOKEN_ENV)),--secret id=pastor_token$(comma)env=$(PASTOR_TOKEN_ENV)) -t "$(IMAGE_NAME)" .
 
 prepare:
 	@test -f "$(CONFIG_FILE)" || { echo "Configuration file not found: $(CONFIG_FILE)"; exit 1; }

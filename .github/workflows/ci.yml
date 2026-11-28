@@ -11,10 +11,17 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GOPRIVATE: github.com/ArteomBalanuta/pastor
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Read-only token for the private Pastor module. Pull requests from forks
+      # do not receive repository secrets, so this job fails there.
+      PASTOR_READ_TOKEN: ${{ secrets.PASTOR_READ_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -23,6 +30,10 @@ jobs:
         with:
           go-version: '1.27.1'
           cache: true
+      - name: Configure access to the private Pastor module
+        run: |
+          test -n "$PASTOR_READ_TOKEN" || { echo "::error::Repository secret PASTOR_READ_TOKEN is not set; it must hold a read-only token for github.com/ArteomBalanuta/pastor."; exit 1; }
+          git config --global url."https://x-access-token:${PASTOR_READ_TOKEN}@github.com/ArteomBalanuta/pastor".insteadOf "https://github.com/ArteomBalanuta/pastor"
       - run: make check
       - run: make compile
       - run: go test -race ./...
@@ -33,4 +44,4 @@ jobs:
       - name: Test agent capability harness offline
         run: target/agent-tests-venv/bin/python -m pytest tests/agent_capabilities -m 'not provider and not live' --junitxml target/agent-capabilities.xml
       - name: Build runtime image without starting a bot
-        run: docker build -t zenbot:ci .
+        run: docker build --secret id=pastor_token,env=PASTOR_READ_TOKEN -t zenbot:ci .
