@@ -1,0 +1,272 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ArteomBalanuta/pastor"
+	"github.com/ArteomBalanuta/pastor/contract"
+	"github.com/ArteomBalanuta/pastor/llm"
+	"github.com/ArteomBalanuta/pastor/llm/openai"
+	"zenbot/internal/agent/api"
+	"zenbot/internal/agent/tool"
+	zcontract "zenbot/internal/agent/tool/contract"
+	"zenbot/internal/config"
+	"zenbot/internal/repository"
+	"zenbot/internal/testutil/sqlitefixture"
+)
+
+func agentConfigResolved(t *testing.T) config.ResolvedAgentConfig {
+	t.Helper()
+	resolved, err := (config.AgentConfig{}).Resolve(config.ValueReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func agentConfigModel(fn func(llm.LlmRequest) llm.LlmResponse) pastor.Model {
+	return pastor.ModelFunc(func(_ context.Context, r llm.LlmRequest) (llm.LlmResponse, error) {
+		return fn(r), nil
+	})
+}
+
+type agentConfigReadTool struct{}
+
+func (agentConfigReadTool) Name() string { return "read_value" }
+func (agentConfigReadTool) Descriptor(pastor.Context) (contract.Descriptor, error) {
+	schema := json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}`)
+	return contract.DescriptorSpec{
+		Name: "read_value", Label: "read_value", Description: "Test operation", Category: "test",
+		Access: contract.AccessUser, Effect: contract.ReadOnly, Mode: contract.ModelData,
+		Parameters: schema, ResultSchema: schema, Reads: []string{"state"},
+		WhenNotUse: []string{"Only when requested."}, Idempotent: true, Timeout: time.Second,
+	}.Build()
+}
+func (agentConfigReadTool) Execute(_ context.Context, _ pastor.Context, args json.RawMessage) (contract.Result, error) {
+	return contract.SuccessResult("", "read_value", string(args)), nil
+}
+
+func TestPastorConfigMapsResolvedLimits(t *testing.T) {
+	resolved := agentConfigResolved(t)
+	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("ok", nil, "stop") })
+	cfg := newPastorConfig(resolved, agentParts{Model: model, Policy: pastor.DefaultPolicy{}})
+	if _, err := pastor.New(cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := pastor.Limits{
+		MaxSteps: resolved.MaxSteps, MaxToolCalls: resolved.MaxTools, MaxCallsPerTool: resolved.MaxCallsPerTool,
+		MaxToolFailures: resolved.MaxToolFailures, ToolTimeout: time.Duration(resolved.ToolTimeoutMillis) * time.Millisecond,
+	}
+	if cfg.Limits != want {
+		t.Fatalf("limits = %+v, want %+v", cfg.Limits, want)
+	}
+	if cfg.MaxPromptChars != resolved.MaxPromptChars || cfg.MaxContextTokens != resolved.MaxContextTokens ||
+		cfg.ContextReserveTokens != resolved.ContextReserveTokens || cfg.MaxOutputChars != resolved.MaxOutputChars ||
+		cfg.NoReplyMarker != resolved.NoReplyMarker {
+		t.Fatalf("bounds not mapped: %+v", cfg)
+	}
+}
+
+func TestPastorConfigLeavesOptionalFeaturesOff(t *testing.T) {
+	cfg := newPastorConfig(agentConfigResolved(t), agentParts{})
+	if cfg.CapabilitySearch || !reflect.ValueOf(cfg.Planning).IsZero() || !reflect.ValueOf(cfg.Archive).IsZero() ||
+		!reflect.ValueOf(cfg.Approval).IsZero() || !reflect.ValueOf(cfg.SubAgents).IsZero() || cfg.Events != nil || cfg.TaskState != nil ||
+		cfg.StreamReasoning || cfg.StreamToolArguments {
+		t.Fatalf("optional features must stay at zero values: %+v", cfg)
+	}
+}
+
+func TestPastorAgentOffersOnlyHostTools(t *testing.T) {
+	resolved := agentConfigResolved(t)
+	var offered []string
+	round := 0
+	model := agentConfigModel(func(r llm.LlmRequest) llm.LlmResponse {
+		round++
+		encoded, _ := json.Marshal(r.Tools())
+		offered = append(offered, string(encoded))
+		if round == 1 {
+			return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("c1", "read_value", `{"value":"x"}`)}, "tool_calls")
+		}
+		return llm.NewLlmResponse("done", nil, "stop")
+	})
+	agent, err := pastor.New(newPastorConfig(resolved, agentParts{
+		Model: model, Tools: []pastor.Tool{agentConfigReadTool{}}, Policy: pastor.DefaultPolicy{NoReplyMarker: resolved.NoReplyMarker},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := agent.Run(context.Background(), pastor.Request{
+		ID: "r1", Mode: pastor.Direct, Prompt: "read",
+		Context: pastor.Context{Scope: "room", Actor: "alice", Identity: "trip"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "done" || round != 2 {
+		t.Fatalf("result=%q rounds=%d", result.Text, round)
+	}
+	for _, tools := range offered {
+		if !strings.Contains(tools, "read_value") {
+			t.Fatalf("host tool not offered: %s", tools)
+		}
+		for _, name := range []string{"update_plan", "list_task_events", "recall_event", "search_capabilities", "delegate"} {
+			if strings.Contains(tools, name) {
+				t.Fatalf("%s must not be offered: %s", name, tools)
+			}
+		}
+	}
+}
+
+func TestAgentRuntimeConfigMapsAdmission(t *testing.T) {
+	resolved := agentConfigResolved(t)
+	got := newAgentRuntimeConfig(resolved)
+	if got.MaxConcurrent != resolved.MaxConcurrentRequests || got.QueueCapacity != resolved.QueueCapacity ||
+		got.RequestTimeout != time.Duration(resolved.RequestTimeoutMillis)*time.Millisecond {
+		t.Fatalf("runtime config = %+v", got)
+	}
+	if got.Settled != nil {
+		t.Fatal("Settled must not be set")
+	}
+}
+
+type agentConfigRoomDirectory struct{ users []string }
+
+func (d agentConfigRoomDirectory) FindRoomUsers(room string) (tool.RoomUserSnapshot, bool) {
+	return tool.RoomUserSnapshot{Room: room, Users: d.users}, true
+}
+
+type agentConfigHistory struct {
+	rows []repository.PublicRoomMessage
+}
+
+func (h agentConfigHistory) RecentPublicRoomMessagesForNick(context.Context, string, string, int) ([]repository.PublicRoomMessage, error) {
+	return h.rows, nil
+}
+
+type agentConfigExecutor interface {
+	Execute(context.Context, api.Context, json.RawMessage) (zcontract.Result, error)
+}
+
+func agentConfigResult(t *testing.T, tl agentConfigExecutor, args string) json.RawMessage {
+	t.Helper()
+	caller, err := api.NewContext("room", "alice", "", "", false, []string{"alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := tl.Execute(context.Background(), caller, json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return json.RawMessage(result.Content)
+}
+
+func TestAgentEvidenceSchemas(t *testing.T) {
+	schemas := agentEvidenceSchemas()
+	if len(schemas) != 2 || schemas["user_message_history"] == nil || schemas["room_users"] == nil {
+		t.Fatalf("schemas = %v", schemas)
+	}
+	history := agentConfigResult(t, tool.UserMessageHistory{Limit: 50, Repository: agentConfigHistory{rows: []repository.PublicRoomMessage{
+		{Name: "bob", Trip: "t", Hash: "h", Message: "hi", Channel: "lobby", CreatedOnMillis: 1700000000000},
+	}}}, `{"nick":"bob"}`)
+	emptyHistory := agentConfigResult(t, tool.UserMessageHistory{Limit: 50, Repository: agentConfigHistory{}}, `{"nick":"bob"}`)
+	users := agentConfigResult(t, tool.RoomUsers{Directory: agentConfigRoomDirectory{users: []string{"alice", "bob"}}}, `{}`)
+	for name, value := range map[string]json.RawMessage{"user_message_history": history, "room_users": users} {
+		if err := contract.ValidateResult(schemas[name], value); err != nil {
+			t.Fatalf("%s rejects a real result %s: %v", name, value, err)
+		}
+	}
+	if err := contract.ValidateResult(schemas["user_message_history"], emptyHistory); err != nil {
+		t.Fatalf("empty history rejected: %v", err)
+	}
+	rejected := map[string][]string{
+		"user_message_history": {
+			`{"rows":[],"returnedCount":0,"oldestCreatedOn":null}`,
+			`{"rows":[],"returnedCount":0,"oldestCreatedOn":null,"newestCreatedOn":null,"extra":1}`,
+		},
+		"room_users": {
+			`{"room":"r","users":[],"count":0,"returnedCount":0}`,
+			`{"room":"r","users":[],"count":0,"returnedCount":0,"truncated":false,"extra":1}`,
+		},
+	}
+	for name, values := range rejected {
+		for _, value := range values {
+			if err := contract.ValidateResult(schemas[name], json.RawMessage(value)); err == nil {
+				t.Fatalf("%s accepted %s", name, value)
+			}
+		}
+	}
+}
+
+func TestNewAgentModelMapsSettings(t *testing.T) {
+	resolved := agentConfigResolved(t)
+	resolved.Endpoint = "http://127.0.0.1:9999/"
+	resolved.APIKey = "test-token"
+	resolved.Model = "test-model"
+	resolved.MaxTokens = 321
+	resolved.ThinkingEnabled = true
+	resolved.MaxRetries = 3
+	resolved.RetryBackoffMillis = 75
+	resolved.Timeout = 12 * time.Second
+	model, err := newAgentModel(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, ok := model.(*openai.Client)
+	if !ok {
+		t.Fatalf("model is %T", model)
+	}
+	if client.Endpoint != "http://127.0.0.1:9999" || client.Token != "test-token" || client.Model != "test-model" ||
+		client.MaxTokens != 321 || !client.ThinkingEnabled || client.Retries != 3 ||
+		client.RetryDelay != 75*time.Millisecond || client.Timeout != 12*time.Second {
+		t.Fatalf("client config = %+v", client.Config)
+	}
+}
+
+func TestNewAgentModelRejectsInvalidEndpoint(t *testing.T) {
+	for _, endpoint := range []string{"", "not a url", "ftp://host"} {
+		resolved := agentConfigResolved(t)
+		resolved.Endpoint = endpoint
+		model, err := newAgentModel(resolved)
+		if err == nil || model != nil {
+			t.Fatalf("endpoint %q: model=%v err=%v", endpoint, model, err)
+		}
+	}
+}
+
+func TestNewPersistentAgentMemoryRoundTrip(t *testing.T) {
+	resolved := agentConfigResolved(t)
+	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("summary", nil, "stop") })
+	memory, err := newPersistentAgentMemory(resolved, sqlitefixture.Open(t, "agent-config"), model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := pastor.Context{Scope: "room", Actor: "alice", Identity: "trip"}
+	ctx := context.Background()
+	if err := memory.Append(ctx, identity, "hello bot", "hello alice"); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := memory.Load(ctx, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var joined []string
+	for _, m := range messages {
+		joined = append(joined, m.Content())
+	}
+	text := strings.Join(joined, "\n")
+	if !strings.Contains(text, "hello bot") || !strings.Contains(text, "hello alice") {
+		t.Fatalf("loaded memory = %q", text)
+	}
+}
+
+func TestNewPersistentAgentMemoryRejectsNilRepository(t *testing.T) {
+	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("", nil, "stop") })
+	if memory, err := newPersistentAgentMemory(agentConfigResolved(t), nil, model); err == nil || memory != nil {
+		t.Fatalf("memory=%v err=%v", memory, err)
+	}
+}
