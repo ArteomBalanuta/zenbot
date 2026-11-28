@@ -14,7 +14,6 @@ import (
 	"github.com/ArteomBalanuta/pastor/llm/openai"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/tool"
-	zcontract "zenbot/internal/agent/tool/contract"
 	"zenbot/internal/config"
 	"zenbot/internal/repository"
 	"zenbot/internal/testutil/sqlitefixture"
@@ -177,7 +176,7 @@ func (h agentConfigHistory) RecentPublicRoomMessagesForNick(context.Context, str
 }
 
 type agentConfigExecutor interface {
-	Execute(context.Context, api.Context, json.RawMessage) (zcontract.Result, error)
+	Execute(context.Context, api.Context, json.RawMessage) (contract.Result, error)
 }
 
 func agentConfigResult(t *testing.T, tl agentConfigExecutor, args string) json.RawMessage {
