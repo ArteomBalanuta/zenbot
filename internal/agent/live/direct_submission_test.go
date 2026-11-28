@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor"
+
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/participation"
 	"zenbot/internal/agent/runtime"
@@ -15,10 +17,10 @@ import (
 
 type capturedAgentService struct {
 	calls int
-	inv   api.Invocation
+	inv   pastor.Request
 }
 
-func (s *capturedAgentService) Submit(inv api.Invocation) error {
+func (s *capturedAgentService) Submit(inv pastor.Request) error {
 	s.calls++
 	s.inv = inv
 	return nil
@@ -29,9 +31,9 @@ type recordingInvocationFactory struct {
 	creates int
 }
 
-func (f *recordingInvocationFactory) Create(participation.TrustedSnapshot, model.ChatMessage, string, api.InvocationMode, bool) (api.Invocation, error) {
+func (f *recordingInvocationFactory) Create(participation.TrustedSnapshot, model.ChatMessage, string, api.InvocationMode, bool) (pastor.Request, error) {
 	f.creates++
-	return api.Invocation{}, nil
+	return pastor.Request{}, nil
 }
 
 func TestDirectSubmissionAdapterCreatesTrustedDirectInvocation(t *testing.T) {
@@ -53,18 +55,18 @@ func TestDirectSubmissionAdapterCreatesTrustedDirectInvocation(t *testing.T) {
 		t.Fatalf("submissions=%d", service.calls)
 	}
 	inv := service.inv
-	if inv.Mode() != api.DIRECT || !inv.CommandOriginated() || inv.Prompt() != "question" {
+	if inv.Mode != api.DIRECT || !inv.Explicit || inv.Prompt != "question" {
 		t.Fatalf("invocation=%#v", inv)
 	}
-	ctx := inv.Context()
-	if ctx.Room() != "room" || ctx.Nick() != "alice" || *ctx.Trip() != "creator" || *ctx.Hash() != "hash" || !ctx.Whisper() {
+	ctx := inv.Context
+	if ctx.Scope != "room" || ctx.Actor != "alice" || ctx.Identity != "creator" || ctx.SecondaryIdentity != "hash" || !ctx.Private {
 		t.Fatalf("context=%#v", ctx)
 	}
-	if got := ctx.RoomUsers(); len(got) != 2 || got[0] != "alice" || got[1] != "bob" {
+	if got := ctx.Participants; len(got) != 2 || got[0] != "alice" || got[1] != "bob" {
 		t.Fatalf("users=%v", got)
 	}
 	if !ctx.HasCapability(api.DynamicSQL) || !ctx.HasCapability(api.ModerationCommands) || !ctx.HasCapability(api.PermanentBan) || !ctx.HasCapability(api.AdminCommands) {
-		t.Fatalf("capabilities=%v", ctx.Capabilities())
+		t.Fatalf("capabilities=%v", ctx.Capabilities)
 	}
 }
 

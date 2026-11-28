@@ -45,7 +45,7 @@ func FromContext(c *Context) (UserIdentity, error) {
 	if c == nil {
 		return UserIdentity{}, errors.New("context must not be nil")
 	}
-	return FromValues(valueOrEmpty(c.trip), valueOrEmpty(c.hash), c.nick)
+	return FromValues(c.Identity, c.SecondaryIdentity, c.Actor)
 }
 func FromValues(trip, hash, nick string) (UserIdentity, error) {
 	source, value := "nick", nick

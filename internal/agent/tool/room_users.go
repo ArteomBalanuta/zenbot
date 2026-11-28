@@ -58,7 +58,7 @@ func (t RoomUsers) Execute(_ context.Context, agent api.Context, args json.RawMe
 	if len(raw) != 0 {
 		return contract.Result{}, fmt.Errorf("invalid room users arguments")
 	}
-	room := agent.Room()
+	room := agent.Scope
 	room = strings.TrimSpace(room)
 	if room == "" || len([]rune(room)) > 100 {
 		return contract.Result{}, fmt.Errorf("invalid room users room")

@@ -67,14 +67,14 @@ func TestPipelineCreatesBotModerationContextAndContinuesToAmbient(t *testing.T) 
 		t.Fatalf("invocations = %d, want moderation then ambient", len(submitter.invocations))
 	}
 	moderation := submitter.invocations[0]
-	if moderation.Mode() != api.MODERATION || moderation.CommandOriginated() || moderation.Prompt() != "I will doxx you" || moderation.CurrentMessageText() == nil || *moderation.CurrentMessageText() != "I will doxx you" {
+	if moderation.Mode != api.MODERATION || moderation.Explicit || moderation.Prompt != "I will doxx you" || moderation.CurrentMessage != "I will doxx you" {
 		t.Fatalf("moderation invocation = %#v", moderation)
 	}
-	ctx := moderation.Context()
-	if ctx.Nick() != "bot" || ctx.Trip() == nil || *ctx.Trip() != "creator" || ctx.Hash() != nil || ctx.Whisper() || !ctx.HasCapability(api.ModerationCommands) || len(ctx.Capabilities()) != 1 || ctx.ModerationTarget() == nil || *ctx.ModerationTarget() != "alleged-author" {
+	ctx := moderation.Context
+	if ctx.Actor != "bot" || ctx.Identity != "creator" || ctx.SecondaryIdentity != "" || ctx.Private || !ctx.HasCapability(api.ModerationCommands) || len(ctx.Capabilities) != 1 || ctx.RestrictedTarget != "alleged-author" {
 		t.Fatalf("moderation context = %#v", ctx)
 	}
-	if ambient := submitter.invocations[1]; ambient.Mode() != api.AMBIENT || ambient.Context().Nick() != "alleged-author" {
+	if ambient := submitter.invocations[1]; ambient.Mode != api.AMBIENT || ambient.Context.Actor != "alleged-author" {
 		t.Fatalf("ambient invocation = %#v", ambient)
 	}
 }
@@ -119,7 +119,7 @@ func TestPipelineMentionPrecedesSemanticModeration(t *testing.T) {
 		ModerationCandidate: true,
 		ModerationTarget:    "author",
 	})
-	if out.Decision != Claimed || !out.Submitted || out.Mode != api.MENTION || len(submitter.invocations) != 1 || submitter.invocations[0].Mode() != api.MENTION {
+	if out.Decision != Claimed || !out.Submitted || out.Mode != api.MENTION || len(submitter.invocations) != 1 || submitter.invocations[0].Mode != api.MENTION {
 		t.Fatalf("mention outcome=%+v invocations=%#v", out, submitter.invocations)
 	}
 }

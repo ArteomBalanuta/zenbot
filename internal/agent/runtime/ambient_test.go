@@ -7,8 +7,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	agentapi "zenbot/internal/agent/api"
 )
 
 func TestRuntimeAmbientLatestWinsWithoutOrdinaryAdmission(t *testing.T) {
@@ -56,50 +54,6 @@ func TestRuntimeAmbientLatestWinsWithoutOrdinaryAdmission(t *testing.T) {
 	if !reflect.DeepEqual(executed, []string{"first", "direct", "latest"}) {
 		t.Fatalf("executed = %v", executed)
 	}
-}
-
-func TestAPIBridgeRoutesAmbientPastFullOrdinaryAdmission(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var mu sync.Mutex
-	var executed []string
-	rt := mustRuntime(t, Config{MaxConcurrent: 1, QueueCapacity: 0}, RunnerFunc(func(ctx context.Context, inv Invocation) (Result, error) {
-		mu.Lock()
-		executed = append(executed, inv.RequestID())
-		mu.Unlock()
-		if inv.RequestID() == "direct" {
-			close(started)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return Result{}, ctx.Err()
-			}
-		}
-		return NewResult(inv.RequestID(), "ok", false), nil
-	}), nil)
-	defer rt.Close()
-
-	if err := rt.Submit(invocation("direct", "room")); err != nil {
-		t.Fatal(err)
-	}
-	<-started
-	ctx, err := agentapi.NewContext("room", "alice", "trip", "hash", false, []string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ambient, err := agentapi.NewInvocation("ambient", ctx, "ambient", agentapi.AMBIENT, "ambient", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (APIBridge{Runtime: rt}).Submit(ambient); err != nil {
-		t.Fatalf("ambient bridge submission while ordinary admission is full: %v", err)
-	}
-	close(release)
-	waitFor(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return reflect.DeepEqual(executed, []string{"direct", "ambient"})
-	})
 }
 
 func TestRuntimeCloseCancelsRunningAmbientAndDropsPending(t *testing.T) {

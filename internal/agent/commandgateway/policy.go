@@ -23,7 +23,7 @@ func RequiredCapability(definition commandcatalog.Entry) (api.Capability, bool) 
 }
 
 func Authorized(caller api.Context, definition commandcatalog.Entry) bool {
-	if caller.ModerationTarget() != nil && !commandcatalog.ModerationReviewAllows(definition.Canonical) {
+	if caller.RestrictedTarget != "" && !commandcatalog.ModerationReviewAllows(definition.Canonical) {
 		return false
 	}
 	required, restricted := RequiredCapability(definition)
@@ -32,8 +32,8 @@ func Authorized(caller api.Context, definition commandcatalog.Entry) bool {
 
 // TargetAllowed enforces the reviewed-author boundary without selecting intent.
 func TargetAllowed(caller api.Context, command, arguments string) bool {
-	target := caller.ModerationTarget()
-	if target == nil || !commandcatalog.TargetsUser(command) {
+	target := caller.RestrictedTarget
+	if target == "" || !commandcatalog.TargetsUser(command) {
 		return true
 	}
 	fields := strings.Fields(arguments)
@@ -41,5 +41,5 @@ func TargetAllowed(caller api.Context, command, arguments string) bool {
 		return false
 	}
 	nick, err := util.NormalizeNickTarget(&fields[0])
-	return err == nil && strings.EqualFold(nick, *target)
+	return err == nil && strings.EqualFold(nick, target)
 }

@@ -67,11 +67,7 @@ func (t DatabaseQuery) Execute(ctx context.Context, agent api.Context, raw json.
 			return contract.ErrorResult("", t.Name(), "INVALID_ARGUMENTS", "recent_messages_for_room requires a nonblank room."), nil
 		}
 	}
-	trip := ""
-	if value := agent.Trip(); value != nil {
-		trip = *value
-	}
-	data, err := t.Repository.ExecuteAgentQuery(ctx, strings.TrimSpace(input.Query), raw, agent.Room(), trip)
+	data, err := t.Repository.ExecuteAgentQuery(ctx, strings.TrimSpace(input.Query), raw, agent.Scope, agent.Identity)
 	if err != nil {
 		return contract.ErrorResult("", t.Name(), "TOOL_EXECUTION_FAILED", "database query failed"), nil
 	}

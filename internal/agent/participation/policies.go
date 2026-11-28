@@ -96,7 +96,7 @@ func (q *QuietRegistry) IsPoliteQuietRequest(text, _ string) bool {
 }
 func quietKey(c api.Context) string {
 	id, _ := api.FromContext(&c)
-	return strings.ToLower(strings.TrimSpace(c.Room())) + "|" + id.Value()
+	return strings.ToLower(strings.TrimSpace(c.Scope)) + "|" + id.Value()
 }
 func (q *QuietRegistry) Silence(c api.Context) {
 	q.mu.Lock()

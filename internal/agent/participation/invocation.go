@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+
+	"github.com/ArteomBalanuta/pastor"
+
 	"zenbot/internal/agent/api"
 	"zenbot/internal/common"
 	"zenbot/internal/model"
@@ -30,7 +33,7 @@ type InvocationFactory struct{ Snapshot func() TrustedSnapshot }
 func NewInvocationFactory(snapshot func() TrustedSnapshot) *InvocationFactory {
 	return &InvocationFactory{Snapshot: snapshot}
 }
-func (f *InvocationFactory) Create(s TrustedSnapshot, message model.ChatMessage, prompt string, mode api.InvocationMode, commandOriginated bool) (api.Invocation, error) {
+func (f *InvocationFactory) Create(s TrustedSnapshot, message model.ChatMessage, prompt string, mode api.InvocationMode, commandOriginated bool) (pastor.Request, error) {
 	caps := []api.Capability{}
 	creator := s.CreatorTrip != "" && s.CreatorTrip == message.Trip
 	admin := contains(s.AdminTrips, message.Trip) || (s.Roles != nil && s.Roles[message.Trip] == RoleAdmin)
@@ -49,29 +52,29 @@ func (f *InvocationFactory) Create(s TrustedSnapshot, message model.ChatMessage,
 	copy(users, s.Users)
 	ctx, e := api.NewContextWithCapabilities(s.Room, message.Name, message.Trip, message.Hash, whisper, users, caps)
 	if e != nil {
-		return api.Invocation{}, e
+		return pastor.Request{}, e
 	}
 	id := requestID()
-	return api.NewInvocation(id, ctx, prompt, mode, message.Text, commandOriginated)
+	return api.NewRequest(id, ctx, prompt, mode, message.Text, commandOriginated)
 }
 
 // CreateModeration constructs the only autonomous moderation identity: the
 // bot/system principal, with the alleged author's canonical target carried
 // separately. Public invocation modes continue to use Create unchanged.
-func (f *InvocationFactory) CreateModeration(s TrustedSnapshot, botNick string, target string, message model.ChatMessage, prompt string) (api.Invocation, error) {
+func (f *InvocationFactory) CreateModeration(s TrustedSnapshot, botNick string, target string, message model.ChatMessage, prompt string) (pastor.Request, error) {
 	if strings.TrimSpace(botNick) == "" {
-		return api.Invocation{}, fmt.Errorf("moderation bot nick is required")
+		return pastor.Request{}, fmt.Errorf("moderation bot nick is required")
 	}
 	if strings.TrimSpace(target) == "" {
-		return api.Invocation{}, fmt.Errorf("moderation target is required")
+		return pastor.Request{}, fmt.Errorf("moderation target is required")
 	}
 	users := make([]string, len(s.Users))
 	copy(users, s.Users)
 	ctx, err := api.NewContextWithModerationTarget(s.Room, botNick, s.CreatorTrip, "", false, users, []api.Capability{api.ModerationCommands}, target)
 	if err != nil {
-		return api.Invocation{}, err
+		return pastor.Request{}, err
 	}
-	return api.NewInvocation(requestID(), ctx, prompt, api.MODERATION, message.Text, false)
+	return api.NewRequest(requestID(), ctx, prompt, api.MODERATION, message.Text, false)
 }
 func contains(xs []string, v string) bool {
 	for _, x := range xs {
@@ -89,7 +92,7 @@ func requestID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-type Submitter interface{ Submit(api.Invocation) error }
+type Submitter interface{ Submit(pastor.Request) error }
 type Decision string
 
 const (
@@ -189,7 +192,7 @@ func (p *Pipeline) submit(e Event, s TrustedSnapshot, prompt string, mode api.In
 	if p.Submit == nil || p.Factory == nil {
 		return Outcome{Decision: d, Mode: mode, Err: fmt.Errorf("agent submission is unsupported")}
 	}
-	var inv api.Invocation
+	var inv pastor.Request
 	var err error
 	if mode == api.MODERATION {
 		inv, err = p.Factory.CreateModeration(s, e.BotNick, e.ModerationTarget, e.Message, prompt)
