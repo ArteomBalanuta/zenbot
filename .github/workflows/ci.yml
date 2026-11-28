@@ -18,10 +18,6 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      # Read-only token for the private Pastor module. Pull requests from forks
-      # do not receive repository secrets, so this job fails there.
-      PASTOR_READ_TOKEN: ${{ secrets.PASTOR_READ_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -29,11 +25,22 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.27.1'
-          cache: true
-      - name: Configure access to the private Pastor module
+          # The module cache would hold the private Pastor source, and caches of
+          # a public repository can be restored by pull requests from forks.
+          cache: false
+      - name: Download Go modules, including the private Pastor module
+        env:
+          # Read-only token for github.com/ArteomBalanuta/pastor. Only this step
+          # and the image build receive it; it is passed to git through the
+          # environment and never written to disk. Pull requests from forks do
+          # not receive repository secrets, so this job fails there.
+          PASTOR_READ_TOKEN: ${{ secrets.PASTOR_READ_TOKEN }}
         run: |
           test -n "$PASTOR_READ_TOKEN" || { echo "::error::Repository secret PASTOR_READ_TOKEN is not set; it must hold a read-only token for github.com/ArteomBalanuta/pastor."; exit 1; }
-          git config --global url."https://x-access-token:${PASTOR_READ_TOKEN}@github.com/ArteomBalanuta/pastor".insteadOf "https://github.com/ArteomBalanuta/pastor"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PASTOR_READ_TOKEN}@github.com/ArteomBalanuta/pastor.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/ArteomBalanuta/pastor"
+          go mod download
       - run: make check
       - run: make compile
       - run: go test -race ./...
@@ -44,4 +51,6 @@ jobs:
       - name: Test agent capability harness offline
         run: target/agent-tests-venv/bin/python -m pytest tests/agent_capabilities -m 'not provider and not live' --junitxml target/agent-capabilities.xml
       - name: Build runtime image without starting a bot
+        env:
+          PASTOR_READ_TOKEN: ${{ secrets.PASTOR_READ_TOKEN }}
         run: docker build --secret id=pastor_token,env=PASTOR_READ_TOKEN -t zenbot:ci .

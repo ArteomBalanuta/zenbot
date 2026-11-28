@@ -28,7 +28,7 @@ The module proxy and checksum database cannot serve it.
 | --- | --- |
 | Local `go` and `make` commands | Your own git credentials for github.com (SSH key or credential helper) for an account that can read the repository. The [Makefile](../Makefile) exports `GOPRIVATE` for the module; export `GOPRIVATE=github.com/ArteomBalanuta/pastor` yourself when calling `go` directly. |
 | `make build` | Set the environment variable `PASTOR_READ_TOKEN` to a read-only token. Make passes it to Docker as the BuildKit secret `pastor_token`, which the [Dockerfile](../Dockerfile) reads for `go mod download` only. It is not written to an image layer. Without the variable the secret is not passed and the download fails. |
-| CI | The repository secret `PASTOR_READ_TOKEN`. The [workflow](../.github/workflows/ci.yml) stops with an error before any build step when the secret is missing. Pull requests from forks do not receive repository secrets, so their runs fail there. |
+| CI | The repository secret `PASTOR_READ_TOKEN`. The [workflow](../.github/workflows/ci.yml) stops with an error before any build step when the secret is missing. Pull requests from forks do not receive repository secrets, so their runs fail there. Only the module download and the image build steps receive the token, it is never written to disk, and the Go module cache is not saved between runs, because a public repository's caches can be restored by pull requests from forks. |
 
 Use a token limited to reading that one repository. Do not put it in `.env`,
 `config.toml`, a Docker build argument, or shell history.
