@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -163,6 +164,21 @@ func TestProviderToolLoopEvaluation(t *testing.T) {
 	}
 }
 
+// providerEvalQuietLogs silences the slog default, and with it the standard
+// log package, for the rest of the test. slog.SetDefault redirects the log
+// package's output and flags, so the cleanup restores all three: the slog
+// default, log.Writer() and log.Flags().
+func providerEvalQuietLogs(t *testing.T) {
+	t.Helper()
+	previousLogger, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previousLogger)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+}
+
 // providerEvalBackend is what a fixture supplies to the production tools.
 type providerEvalBackend interface {
 	repository.AgentUserMessageHistoryRepository
@@ -236,6 +252,16 @@ func (turn providerEvalTurn) answer() string {
 	return turn.Rounds[len(turn.Rounds)-1].Answer
 }
 
+// finalText is the text selected for the final chat reply. A suppressed turn
+// has none: Result.Text then records output the tools already delivered, which
+// stays visible in the rounds' tool results.
+func (turn providerEvalTurn) finalText() string {
+	if !turn.Result.ShouldReply {
+		return ""
+	}
+	return turn.Result.Text
+}
+
 // toolAttempted reports whether any provider round issued a tool call.
 func (turn providerEvalTurn) toolAttempted() bool {
 	for _, round := range turn.Rounds {
@@ -253,7 +279,7 @@ func (turn providerEvalTurn) summary() map[string]any {
 		"provider_calls": len(turn.Rounds), "rounds": turn.Rounds,
 		"answer": turn.answer(), "suppressed": turn.Err == nil && !turn.Result.ShouldReply,
 		"tool_attempted": turn.toolAttempted(), "evidence": turn.Result.Evidence,
-		"final_text": turn.Result.Text, "should_reply": turn.Result.ShouldReply, "finalizer_ok": turn.Err == nil,
+		"final_text": turn.finalText(), "should_reply": turn.Result.ShouldReply, "finalizer_ok": turn.Err == nil,
 		"policy_sha256": turn.PolicySHA256,
 	}
 	if turn.Err != nil {
@@ -310,6 +336,9 @@ type providerEvalRound struct {
 	RequestPresent bool                     `json:"original_request_present"`
 	ToolResults    []providerEvalToolResult `json:"tool_results,omitempty"`
 	ReasoningChars any                      `json:"reasoning_chars,omitempty"`
+
+	// idsResolved is set once the call IDs are the ones the next request carried.
+	idsResolved bool
 }
 
 // providerEvalClient is a pastor.Model that forwards every call to the wrapped
@@ -350,9 +379,47 @@ func (c *providerEvalClient) Complete(ctx context.Context, request llm.LlmReques
 		round.Error = providerEvalError(err)
 	}
 	c.mu.Lock()
+	c.resolveCallIDs(request.Messages())
 	c.rounds = append(c.rounds, round)
 	c.mu.Unlock()
 	return response, err
+}
+
+// resolveCallIDs replaces the provider's call IDs of the latest round whose
+// calls this request carries by the IDs in the request's assistant message.
+// The runtime renames a blank or reused ID before executing the call, so only
+// the request sent next shows the ID the result is reported under. Calls are
+// matched by position and name; a round that does not match keeps what the
+// provider sent. The caller holds c.mu.
+func (c *providerEvalClient) resolveCallIDs(messages []llm.LlmMessage) {
+	var carried []llm.LlmToolCall
+	for _, message := range messages {
+		if calls := message.ToolCalls(); message.Role() == "assistant" && len(calls) > 0 {
+			carried = calls
+		}
+	}
+	if len(carried) == 0 {
+		return
+	}
+	for index := len(c.rounds) - 1; index >= 0; index-- {
+		round := &c.rounds[index]
+		if len(round.Calls) == 0 || round.idsResolved {
+			continue
+		}
+		if len(round.Calls) != len(carried) {
+			return
+		}
+		for position, call := range round.Calls {
+			if call.Name != carried[position].Name() {
+				return
+			}
+		}
+		for position := range round.Calls {
+			round.Calls[position].ID = carried[position].ID()
+		}
+		round.idsResolved = true
+		return
+	}
 }
 
 // recorded returns the rounds completed so far, in completion order.
