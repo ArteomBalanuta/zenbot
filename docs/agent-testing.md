@@ -10,15 +10,44 @@ purpose.
 
 | Mode | What runs | What the result establishes |
 | --- | --- | --- |
-| Offline | Python graders and scripted provider responses through the actual Go loop | The harness executes and grades the tested traces correctly; **not** proof of a model's reasoning ability |
-| Provider | Real configured model, actual Go loop, controlled tool fixtures | The model chose calls and interpreted known observations correctly for the tested scenario/settings |
+| Offline | Python graders and scripted provider responses through the actual agent loop | The harness executes and grades the tested traces correctly; **not** proof of a model's reasoning ability |
+| Provider | Real configured model, actual agent loop, controlled tool fixtures | The model chose calls and interpreted known observations correctly for the tested scenario/settings |
 | Live | Separate chat client talks to an already-connected bot | Visible-output checks may succeed, but internal tool execution remains **unverifiable**, reported as skipped rather than passed |
 
-The provider bridge constructs the production `newAgentToolLoop` and output
-finalizer. Tool schemas and execution machinery are real; room snapshots,
-command outcomes, and action effects are fixtures. No actual users are kicked.
-This mode does not test WebSocket delivery, database persistence, or the real
-weather service. Live mode complements it rather than replacing it.
+## What the bridge runs
+
+The agent loop is the [Pastor](agent.md#zenbot-and-pastor) library. The Python
+suite does not reimplement it. For each case
+[`bridge.py`](../tests/agent_capabilities/bridge.py) starts a Go test in the
+`cmd/zenbot` package:
+
+```sh
+go test ./cmd/zenbot -run '^TestAgentCapabilityBridge$' -count=1 -v
+```
+
+The case is passed in the environment variable `ZENBOT_CAPABILITY_CASE_JSON`;
+provider mode adds `ZENBOT_CAPABILITY_PROVIDER_CONFIG`. The test runs one turn
+of a `pastor.Agent` and prints exactly one `CAPABILITY_RESULT` line holding a
+JSON summary of the turn, which the Python side grades. The model is a
+scripted loopback provider offline and the configured provider in provider
+mode.
+
+Tool schemas, call validation, batching, budgets, and output checks are the
+real ones. Room snapshots, command outcomes, and action effects are fixtures.
+No actual users are kicked. This mode does not test WebSocket delivery,
+database persistence, or the real weather service. Live mode complements it
+rather than replacing it.
+
+Because the bridge is a Go test, the suite needs the same
+[access to the private Pastor module](development.md#private-module-access) as
+any other build of this repository.
+
+Two kinds of Go test sit beside this suite and answer narrower questions
+without a model: the [scripted harness](development.md#the-scripted-harness)
+checks how one tool behaves inside the loop, and the
+[golden files](development.md#golden-files) pin the exact first request the
+model receives. Change a prompt or a tool description and the goldens fail
+first; this suite then tells you whether a model still does the task.
 
 ## Install and run offline
 
@@ -75,6 +104,10 @@ same task works under a smaller production budget.
 `--agent-timeout` bounds the provider-test subprocess, including Go startup;
 choose it above the configured request deadline when you want the agent's own
 deadline behavior to be observed. It does not override that runtime deadline.
+In production the loop also stops starting tool calls before the request
+deadline, by the [final-response reserve](configuration.md#agent-provider-and-execution),
+so a pass under a generous evaluation deadline does not show that the same
+task fits the production deadline.
 The process-group cleanup currently targets macOS/Linux, matching the documented
 shell workflow. Output limits still apply: grading uses the finalized reply,
 so a correct internal answer truncated before delivery is not a success.

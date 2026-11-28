@@ -2,11 +2,15 @@
 
 Zenbot is a Go application for Hack.Chat. The executable composes room connections, command handlers, services, SQLite persistence, and an optional LLM agent. The agent uses the same authorized command execution boundary as chat commands; it does not own a second implementation of bot operations.
 
+The agent's model/tool loop is the Pastor library (`github.com/ArteomBalanuta/pastor`, a private module pinned in `go.mod`). Zenbot supplies what is specific to a chat room: trusted caller identity, prompts, tools, reply delivery, and SQLite storage for conversation memory. [Agent internals](agent.md#zenbot-and-pastor) lists the split.
+
 See [configuration](configuration.md) for setup, [commands](commands.md) for the user interface, and the [agent tool-loop diagram](agent.md#agent-tool-loop) for model execution, feedback, finalization, and persistence.
 
 ## Process composition
 
 [`cmd/zenbot/main.go`](../cmd/zenbot/main.go) is the production entrypoint. It loads configuration, optionally starts profiling, opens SQLite, and creates process-owned replica management, temporary room-session coordination, and the agent runtime. A host supervisor then constructs and starts the master room engine.
+
+The agent is composed in one place. [`newLiveAgent`](../cmd/zenbot/live_agent.go) resolves the `[agent]` settings, builds the provider client, memory, policy, recent-context loader, and tool inventory, and passes them to `pastor.New` and `pastor.NewRuntime` together with the reply and failure delivery callbacks. [`agent_config.go`](../cmd/zenbot/agent_config.go) holds the mapping from resolved settings to Pastor's configuration. `main.go` receives a participation handler for the message chain, a direct submitter for the `l` and `vibe` commands, and a `Close` function; it imports no agent package itself. With the agent disabled, the participation handler passes every message through and no runtime is created.
 
 The master is replaceable. [`host_supervisor.go`](../cmd/zenbot/host_supervisor.go) coordinates replacement, while [`master_binding.go`](../cmd/zenbot/master_binding.go) supplies the current engine to process-owned callbacks. Agent command execution and reply delivery resolve this binding on use. Replacing a connection therefore does not require rebuilding the agent runtime or retaining a stale master pointer.
 
@@ -22,8 +26,10 @@ flowchart TD
     L --> C[Message handler chain]
     C --> R[Registered chat command]
     C --> A[Optional agent admission]
-    A --> M[Model and tool loop]
+    A --> M["Pastor runtime: model and tool loop"]
     M --> G[Authorized command gateway]
+    M --> D[Reply delivery]
+    D --> E
     G --> R
     R --> S[Services and engine operations]
     S --> DB[SQLite repositories]
@@ -57,7 +63,7 @@ Remote roster lookup returns typed `{room, users, count, returnedCount, truncate
 
 [`internal/repository/sqlite/database.go`](../internal/repository/sqlite/database.go) opens the configured SQLite file through `modernc.org/sqlite` and `database/sql`. SQLite runs inside the Go process, with WAL journaling, foreign-key enforcement, and a five-second busy timeout on each connection. Transactions acquire the write lock before reading. The schema and upgrades are maintained alongside the adapter; see [`schema.sql`](../internal/repository/sqlite/schema.sql).
 
-Repositories store identities and roles, presence and messages, command data, and agent memory. Agent conversation, outcome, and eligible read evidence use a single turn transaction. Summaries have their own source coverage metadata. Public-message queries filter message visibility; access to a database table does not imply its rows are public chat.
+Repositories store identities and roles, presence and messages, command data, and agent memory. The SQLite adapter implements Pastor's memory repository interfaces in [`agent_memory.go`](../internal/repository/sqlite/agent_memory.go); Pastor decides when to load, summarize, and append, and SQLite stores the rows. Agent conversation, outcome, and eligible read evidence use a single turn transaction. Each summary records exactly which messages it covers. Public-message queries filter message visibility; access to a database table does not imply its rows are public chat.
 
 Database files and their WAL/journal sidecars are operational state and belong outside the published source tree.
 
@@ -85,7 +91,9 @@ Agent structured logging is designed around request IDs, counts, timings, and er
 | Commands and their agent contracts | `internal/command`, `internal/command/catalog` |
 | Domain operations and external utilities | `internal/service` |
 | Storage and schema upgrades | `internal/repository`, `internal/repository/sqlite` |
-| Model invocation, tools, memory, budgets | `internal/agent` |
+| Agent composition and limits | `cmd/zenbot/live_agent.go`, `cmd/zenbot/agent_config.go` |
+| Agent admission, identity, prompts, context, tools, delivery | `internal/agent` |
+| Model/tool loop, batching, projection, memory compaction, output checks, provider client | The Pastor module, then its pinned version in `go.mod` |
 | Prompt text and tool copy | `resources/agent` |
 
-Follow [development](development.md) for build and verification commands. Source-level tests cover these boundaries separately: factory isolation, listener dispatch, command catalog parity, lifecycle ownership, SQLite transactions, and agent protocol/receipt behavior. Passing those tests does not certify the semantic reliability of a configured model.
+Follow [development](development.md) for build and verification commands. Source-level tests cover these boundaries separately: factory isolation, listener dispatch, command catalog parity, lifecycle ownership, SQLite transactions, the agent's model-visible first request, and tool/receipt behavior through the loop. Passing those tests does not certify the semantic reliability of a configured model.
