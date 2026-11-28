@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/ArteomBalanuta/pastor v0.0.0-20261027130134-8ab2c940d63b // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
