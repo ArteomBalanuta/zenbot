@@ -52,6 +52,12 @@ func newPersistentAgentMemory(resolved config.ResolvedAgentConfig, repository pa
 
 // newPastorConfig maps the resolved agent configuration and the host parts
 // onto the Pastor agent configuration.
+//
+// Execution history stays off. Memory for a public room is shared by every
+// caller in that room, so a record of one caller's tool arguments and result
+// previews would reach later turns by callers who lack the capability the
+// tool required. Memory keeps the delivered answer, durable evidence for the
+// tools in agentEvidenceSchemas and receipt-only interruption records.
 func newPastorConfig(resolved config.ResolvedAgentConfig, parts agentParts) pastor.Config {
 	return pastor.Config{
 		Model:         parts.Model,
@@ -73,6 +79,7 @@ func newPastorConfig(resolved config.ResolvedAgentConfig, parts agentParts) past
 		NoReplyMarker:        resolved.NoReplyMarker,
 		EvidenceSchemas:      agentEvidenceSchemas(),
 		FinalResponseReserve: agentFinalResponseReserve(resolved),
+		ExecutionHistory:     pastor.ExecutionHistory{Disabled: true},
 	}
 }
 

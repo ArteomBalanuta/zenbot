@@ -297,3 +297,176 @@ func TestNewPersistentAgentMemoryRejectsNilRepository(t *testing.T) {
 		t.Fatalf("memory=%v err=%v", memory, err)
 	}
 }
+
+const (
+	executionHistoryToolName = "privileged_rows"
+	executionHistorySecret   = "SECRET-ROW-7f3a91c2"
+	executionHistoryArgument = "hidden_ledger_q7"
+	executionHistoryAnswer   = "The lookup is finished."
+	executionHistoryMarker   = "TOOL_EXECUTION_HISTORY"
+	executionHistoryEvidence = "HISTORICAL_TOOL_EVIDENCE_UNTRUSTED_DATA="
+)
+
+// executionHistoryTool is a privileged read: only a DYNAMIC_SQL holder is
+// offered it, and its result carries a value no other caller may see.
+type executionHistoryTool struct{ calls *int }
+
+func (executionHistoryTool) Name() string { return executionHistoryToolName }
+func (executionHistoryTool) Descriptor(pastor.Context) (contract.Descriptor, error) {
+	return contract.DescriptorSpec{
+		Name: executionHistoryToolName, Label: executionHistoryToolName, Description: "Test operation", Category: "test",
+		Access: contract.AccessAdmin, Effect: contract.ReadOnly, Mode: contract.ModelData,
+		Parameters:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		ResultSchema: json.RawMessage(`{"type":"object"}`),
+		Capabilities: []string{api.DynamicSQL}, Reads: []string{"database"},
+		WhenNotUse: []string{"Only when requested."}, Idempotent: true, Timeout: time.Second,
+	}.Build()
+}
+func (t executionHistoryTool) Execute(_ context.Context, caller pastor.Context, _ json.RawMessage) (contract.Result, error) {
+	if !caller.HasCapability(api.DynamicSQL) {
+		return contract.ErrorResult("", executionHistoryToolName, "TOOL_NOT_AUTHORIZED", "tool is unavailable"), nil
+	}
+	*t.calls++
+	return contract.SuccessResult("", executionHistoryToolName, map[string]any{"rows": []map[string]string{{"note": executionHistorySecret}}}), nil
+}
+
+// executionHistoryRequestText is everything one model request carries: each
+// message with its tool calls, then the offered tool definitions.
+func executionHistoryRequestText(t *testing.T, request llm.LlmRequest) string {
+	t.Helper()
+	var text strings.Builder
+	for _, message := range request.Messages() {
+		text.WriteString(message.Role() + "\n" + message.Content() + "\n")
+		for _, call := range message.ToolCalls() {
+			text.WriteString(call.Name() + " " + call.RawArguments() + "\n")
+		}
+	}
+	tools, err := json.Marshal(request.Tools())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text.Write(tools)
+	return text.String()
+}
+
+// executionHistoryLaterRequest runs a delivered public turn in which a
+// DYNAMIC_SQL holder reads the room roster and the privileged tool, then a
+// public turn in the same room by a caller without the capability. It returns
+// the model request of that later turn. adjust may change the production
+// configuration before the agent is built.
+func executionHistoryLaterRequest(t *testing.T, adjust func(*pastor.Config)) llm.LlmRequest {
+	t.Helper()
+	resolved := agentConfigResolved(t)
+	var requests []llm.LlmRequest
+	model := agentConfigModel(func(r llm.LlmRequest) llm.LlmResponse {
+		requests = append(requests, r)
+		switch len(requests) {
+		case 1:
+			return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("c1", "room_users", `{}`)}, "tool_calls")
+		case 2:
+			return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("c2", executionHistoryToolName, `{"query":"`+executionHistoryArgument+`"}`)}, "tool_calls")
+		case 3:
+			return llm.NewLlmResponse(executionHistoryAnswer, nil, "stop")
+		default:
+			return llm.NewLlmResponse("Nothing to add.", nil, "stop")
+		}
+	})
+	summaries := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("summary", nil, "stop") })
+	memory, err := newPersistentAgentMemory(resolved, sqlitefixture.Open(t, "execution-history"), summaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := []string{"guest", "owner"}
+	privilegedCalls := 0
+	cfg := newPastorConfig(resolved, agentParts{
+		Model: model, Policy: pastor.DefaultPolicy{NoReplyMarker: resolved.NoReplyMarker}, Memory: memory,
+		Tools: []pastor.Tool{tool.RoomUsers{Directory: agentConfigRoomDirectory{users: room}}, executionHistoryTool{&privilegedCalls}},
+	})
+	if adjust != nil {
+		adjust(&cfg)
+	}
+	agent, err := pastor.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	first := pastor.Request{
+		ID: "execution-history-1", Mode: pastor.Direct, Prompt: "look it up",
+		Context: pastor.Context{Scope: "lounge", Actor: "owner", Identity: "ownerTrip", Participants: room, Capabilities: []string{api.DynamicSQL}},
+	}
+	result, err := agent.Run(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != executionHistoryAnswer || !result.ShouldReply || privilegedCalls != 1 || len(requests) != 3 {
+		t.Fatalf("first turn: result=%+v privilegedCalls=%d requests=%d", result, privilegedCalls, len(requests))
+	}
+	if own := executionHistoryRequestText(t, requests[2]); !strings.Contains(own, executionHistorySecret) || !strings.Contains(own, executionHistoryArgument) {
+		t.Fatalf("the capability holder's own turn must see the tool data: %s", own)
+	}
+	if err := agent.AfterDelivery(ctx, first, result); err != nil {
+		t.Fatal(err)
+	}
+	second := pastor.Request{
+		ID: "execution-history-2", Mode: pastor.Direct, Prompt: "what happened earlier?",
+		Context: pastor.Context{Scope: "lounge", Actor: "guest", Identity: "guestTrip", Participants: room},
+	}
+	if _, err := agent.Run(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if privilegedCalls != 1 || len(requests) != 4 {
+		t.Fatalf("second turn: privilegedCalls=%d requests=%d", privilegedCalls, len(requests))
+	}
+	return requests[3]
+}
+
+func TestExecutionHistoryDisabledInPastorConfig(t *testing.T) {
+	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("ok", nil, "stop") })
+	cfg := newPastorConfig(agentConfigResolved(t), agentParts{Model: model, Policy: pastor.DefaultPolicy{}})
+	history := cfg.ExecutionHistory
+	if !history.Disabled {
+		t.Fatal("execution history must be disabled")
+	}
+	if history.MaxArgumentBytes != 0 || history.MaxResultBytes != 0 || history.MaxRecordBytes != 0 || history.Redact != nil {
+		t.Fatalf("execution history must carry no other setting: %+v", history)
+	}
+	if _, err := pastor.New(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecutionHistoryKeepsPrivilegedToolDataOutOfSharedRoomMemory(t *testing.T) {
+	later := executionHistoryLaterRequest(t, nil)
+	text := executionHistoryRequestText(t, later)
+	for label, forbidden := range map[string]string{
+		"tool result": executionHistorySecret, "tool arguments": executionHistoryArgument,
+		"tool name": executionHistoryToolName, "history marker": executionHistoryMarker,
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("%s %q reached a caller without the capability: %s", label, forbidden, text)
+		}
+	}
+	if !strings.Contains(text, executionHistoryAnswer) {
+		t.Fatalf("delivered answer missing from room memory: %s", text)
+	}
+	evidence := ""
+	for _, message := range later.Messages() {
+		if strings.HasPrefix(message.Content(), executionHistoryEvidence) {
+			evidence += message.Content()
+		}
+	}
+	if !strings.Contains(evidence, "room_users") || !strings.Contains(evidence, `"owner"`) {
+		t.Fatalf("durable room_users evidence missing from room memory: %q in %s", evidence, text)
+	}
+}
+
+func TestExecutionHistoryDefaultWouldShareThePrivilegedToolData(t *testing.T) {
+	later := executionHistoryLaterRequest(t, func(cfg *pastor.Config) { cfg.ExecutionHistory = pastor.ExecutionHistory{} })
+	text := executionHistoryRequestText(t, later)
+	if !strings.Contains(text, executionHistorySecret) && !strings.Contains(text, executionHistoryMarker) {
+		t.Fatalf("Pastor's default execution history did not reach the later request: %s", text)
+	}
+	if !strings.Contains(text, executionHistoryAnswer) {
+		t.Fatalf("delivered answer missing from room memory: %s", text)
+	}
+}
