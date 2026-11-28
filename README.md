@@ -24,8 +24,15 @@ example configuration.
 
 You do **not** need to install Go, SQLite, or Make on your computer for this
 path. Docker builds the bot and packages its runtime dependencies automatically.
-You only need Docker, the project files, and a text editor. The first build takes
-longer because it downloads dependencies; later builds reuse the cache.
+You need Docker, the project files, a text editor, and a GitHub token that can
+read the private [Pastor](https://github.com/ArteomBalanuta/pastor) repository.
+The first build takes longer because it downloads dependencies; later builds
+reuse the cache.
+
+Pastor is the library that runs the optional agent's model/tool loop. It is a
+build dependency even when the agent stays disabled, and the repository is
+private: its owner grants access. Without a token that can read it, the image
+cannot be built from source.
 
 ### 1. Install Docker and get Zenbot
 
@@ -81,10 +88,13 @@ must be granted to the bot separately from configuring its administrator list.
 
 ### 3. Build and start
 
-Run these commands from the same project folder:
+Run these commands from the same project folder. The first line reads the
+Pastor token without showing it or saving it in shell history; paste the token
+and press Enter.
 
 ```sh
-docker build --pull -t zenbot .
+read -rs PASTOR_READ_TOKEN && export PASTOR_READ_TOKEN
+docker build --pull --secret id=pastor_token,env=PASTOR_READ_TOKEN -t zenbot .
 docker run -d --init --name zenbot \
   --env-file .env \
   --mount "type=bind,source=$PWD/config.toml,target=/app/config.toml,readonly" \
@@ -98,13 +108,18 @@ Open your configured Hack.Chat room and send `*help` or `*ping` to check it.
 Help arrives privately. No web dashboard or inbound port is needed for ordinary
 bot operation.
 
+The token is a BuildKit build secret: it is used for the module download only,
+is not stored in the image, and is not needed to run the container. Do not put
+it in `.env`.
+
 The image contains the binary, SQLite maintenance CLI, and prompt resources.
 Configuration is mounted read-only; persistent data stays in your
 host's `database/` folder even when the container is removed. Keep that folder
 private and [back it up](docs/operations.md#backups-and-restores).
 
 If you already have Make installed, `make build && make run` is the shorter
-equivalent using the same files. The Make route additionally publishes the
+equivalent using the same files; `make build` passes `PASTOR_READ_TOKEN` to
+Docker for you. The Make route additionally publishes the
 optional profiler port on host loopback; profiling itself remains disabled.
 
 ### 4. Optional: enable AI
@@ -158,6 +173,14 @@ installation, use the new source files while preserving your private
 `config.toml`, `.env`, and `database/`. Do not run two instances against the same
 database. Container removal alone does not delete the bind-mounted data.
 
+The backup matters when an update raises the database schema version. The
+current version is 6; a database from an older build is upgraded in place on
+first start, the upgrade cannot be undone, and the older image then refuses the
+file. Take the [backup](docs/operations.md#backups-and-restores) before
+starting the new image, and read
+[schema upgrades](docs/operations.md#sqlite-schema-upgrades). An existing
+`config.toml` needs no change.
+
 If Docker reports that the name `zenbot` is already in use, inspect the existing
 container before removing it; it may be your running bot. Startup failures can
 also come from unchanged placeholders or an unreachable provider. See
@@ -173,7 +196,8 @@ For development without Docker, follow [local setup](docs/getting-started.md#loc
 - Moderation commands, auditing, and configurable automation.
 - Process-owned host recovery and replicas, plus bounded temporary room sessions.
 - Optional model-driven tool execution with authorization, deadlines, bounded
-  context, durable memory, and explicit action/delivery outcomes.
+  context, durable memory, and explicit action/delivery outcomes. The loop is
+  the Pastor library; Zenbot supplies identity, prompts, tools, and delivery.
 
 The agent is not a guarantee of correct reasoning or successful remote actions.
 Treat unconfirmed actions as unconfirmed, and read the

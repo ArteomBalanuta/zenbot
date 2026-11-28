@@ -10,9 +10,25 @@ their configured services; running ordinary commands does not require an LLM.
 Use a private test room before granting moderation privileges. Do not point
 development tests or experiments at a production database.
 
+## Access to the Pastor module
+
+Zenbot's agent loop is the Pastor library, `github.com/ArteomBalanuta/pastor`,
+a private GitHub repository that Go fetches as a module. Every build of this
+repository needs read access to it, whether or not you enable the agent. Access
+is granted by the owner of that repository; without it the module download
+fails and nothing compiles.
+
+- **Docker build:** a read-only token in the environment variable
+  `PASTOR_READ_TOKEN` of the shell that runs the build.
+- **Local Go:** your own git credentials for github.com, for an account that
+  can read the repository.
+
+[Development](development.md#private-module-access) has the details, including CI.
+
 ## Docker
 
-Prerequisites: Docker Engine/Desktop, Make, and a shell.
+Prerequisites: Docker Engine/Desktop with BuildKit, Make, a shell, and a
+read-only Pastor token.
 
 ```sh
 cp config.example.toml config.toml
@@ -30,10 +46,16 @@ The bot trip secret and a user's public tripcode are not interchangeable.
 Never publish the bot's trip secret or model API key.
 
 ```sh
+# Read the token without echoing it or leaving it in shell history.
+read -rs PASTOR_READ_TOKEN && export PASTOR_READ_TOKEN
 make build
 make run
 make logs
 ```
+
+`make build` hands the token to Docker as a BuildKit secret used only for the
+module download; it is not stored in the image, and the running container does
+not need it. If the variable is unset, the build fails at `go mod download`.
 
 `make run` recreates the named container, mounts the configuration read-only, and
 persists the database outside it. It uses `config.example.toml` if `config.toml`
@@ -53,11 +75,17 @@ Prerequisites:
   With Go's automatic toolchain selection enabled, Go downloads that toolchain
   when necessary.
 - Make for the commands below.
+- Git credentials for github.com that can read the private Pastor repository
+  (for example an HTTPS credential helper, or SSH with a git `insteadOf` rule
+  for github.com). The Makefile sets `GOPRIVATE` for the module; set
+  `GOPRIVATE=github.com/ArteomBalanuta/pastor` in your environment for `go`
+  commands you run directly, such as the first one below.
 
 SQLite is embedded through `modernc.org/sqlite`; Go downloads it with the other
 module dependencies. No database server or separately installed runtime is needed.
 
 ```sh
+export GOPRIVATE=github.com/ArteomBalanuta/pastor
 go mod download
 make check
 make compile
@@ -93,3 +121,11 @@ deployment; see [configuration](configuration.md).
 Test `*l hello` in your test room. Read [agent execution](agent.md) before testing
 state-changing commands. Provider calls may incur costs and transmit conversation
 context. No live-provider evaluation runs by default in the test suite.
+
+## Upgrading an existing deployment
+
+The current SQLite schema version is 6. A database written by an older build
+is upgraded in place the first time this build opens it. The upgrade cannot be
+undone and takes no backup of its own, and an older binary refuses the upgraded
+file. Run `make backup-db` before starting the new build and read
+[SQLite schema upgrades](operations.md#sqlite-schema-upgrades).

@@ -52,13 +52,13 @@ All keys in this section belong under `[agent]`. Environment names have the pref
 | `model` | `MODEL` | empty | Model identifier; omitted from provider payload when empty. |
 | `apiKeyEnv` | `API_KEY_ENV` | `SATURN_AGENT_API_KEY` | Name of the environment variable holding the API key. There is no TOML `apiKey` field. Empty environment override disables key lookup. |
 | `timeoutSeconds` | `TIMEOUT_SECONDS` | `30` | Provider call timeout. Canonical TOML `timeoutMillis` takes precedence when nonzero; environment `TIMEOUT_MILLIS` takes precedence over `TIMEOUT_SECONDS`. |
-| `requestTimeoutMillis` | `REQUEST_TIMEOUT_MILLIS` | `180000` | Runtime request deadline across the turn. |
+| `requestTimeoutMillis` | `REQUEST_TIMEOUT_MILLIS` | `180000` | Runtime request deadline across the turn, counted from the moment the turn starts running, not from submission. Part of it is the final-response reserve described below the table. |
 | `maxCompletionTokens` | `MAX_COMPLETION_TOKENS` | `1024` | Provider response token budget; canonical TOML `maxTokens` wins when nonzero. Example uses `4096`. |
 | `thinkingEnabled` | `THINKING_ENABLED` | `false` | On `openrouter.ai`, sends `reasoning.enabled`; other hosts retain `chat_template_kwargs.enable_thinking`. Example enables it; provider/model support is required. |
 | `maxConcurrentRequests` | `MAX_CONCURRENT_REQUESTS` | `2` | Concurrent runtime requests. |
 | `queueCapacity` | `QUEUE_CAPACITY` | `0` | Pending request capacity; zero has no pending queue. |
 | `maxSteps` | `MAX_STEPS` | `5` | Model/tool-loop step bound. |
-| `maxToolCallsPerTurn` | `MAX_TOOL_CALLS_PER_TURN` | `4` | Live tool-call budget; canonical TOML `maxTools` wins when nonzero. |
+| `maxToolCallsPerTurn` | `MAX_TOOL_CALLS_PER_TURN` | `4` | Live tool-call budget, including `read_tool_result`; canonical TOML `maxTools` wins when nonzero. This is the value the loop receives as its tool-call limit. |
 | `toolTimeoutMillis` | `TOOL_TIMEOUT_MILLIS` | `10000` | Per-tool timeout. |
 | `maxToolCalls` | `MAX_TOOL_CALLS` | `4` | Legacy aggregate setting: parsed and validated, but not wired into the live loop. Use `maxToolCallsPerTurn` to change the live budget. |
 | `maxCallsPerTool` | `MAX_CALLS_PER_TOOL` | `2` | Per-tool call bound. |
@@ -71,6 +71,10 @@ All keys in this section belong under `[agent]`. Environment names have the pref
 | `retryBackoffMillis` | `RETRY_BACKOFF_MILLIS` | `250` | Retry delay; an environment zero is accepted, but the provider replaces nonpositive delay with 100 ms. |
 
 The tool loop reserves a terminal response without tools after exhaustion. These limits do not guarantee a model will perform every requested action. A blank model and API key can be appropriate for a local provider; neither is required by agent configuration validation.
+
+**Final-response reserve.** The loop keeps the last part of every request deadline for writing the answer: `min(30 s, requestTimeoutMillis / 4)`. Model and tool work must finish before that point. With the default `requestTimeoutMillis = 180000`, tools get 150 s and the final answer the remaining 30 s; with `60000` the split is 45 s and 15 s. There is no separate key for the reserve. When the work time runs out, no further tool call starts and the turn ends as an incomplete one: a reply-required request gets the failure notice with its execution receipts. Whispers and `vibe` have no tool work and are not split this way.
+
+**How these keys reach the loop.** The loop is the Pastor library; [`agent_config.go`](../cmd/zenbot/agent_config.go) maps the resolved values onto it. The settings in this table and the memory table below are the only ones passed through. Upgrading from a build that had its own loop needs no configuration change: no `[agent]` key was added, removed, or renamed, and `maxToolCalls` is still validated but unused. Pastor's other features have no key here and stay off: its planning tool, result archive, sub-agents, capability search, approval, and event streaming. Its execution history is also off; see [agent memory](#agent-memory-and-participation). A few loop bounds are Pastor's defaults without a key, such as four consecutive argument rejections before a tool is disabled for the turn, and the bounds of the summaries it writes under context pressure.
 
 `localhost` in the Docker container refers to the container. Set `endpoint` to a provider address reachable from that container.
 
@@ -137,6 +141,10 @@ These keys also belong under `[agent]`; environment suffixes use `SATURN_AGENT_`
 | `memoryTtlHours` | `MEMORY_TTL_HOURS` | `168` | Memory TTL; canonical TOML `memoryTtlMinutes` wins when nonzero. Resolved minutes must be 1–525600. |
 
 Room conversation memory is shared public room context, not a private per-user notebook. If a file explicitly sets `memoryRawTurns`, lowering `memoryTurns` through the environment does not automatically clamp that explicit value.
+
+Memory holds each delivered exchange (the request and the answer), a summary of older exchanges, and successful results of two read tools, `room_users` and `user_message_history`. It does not hold a record of the tool calls a turn made. The loop can keep such an execution history, with arguments and result previews, and show it to later turns; Zenbot turns that off, because in a public room every later caller shares the memory and would be shown what an earlier caller's tools were asked and what they returned. There is no key to turn it on.
+
+`memoryTtlHours` measures inactivity of a conversation, not the age of each message: every stored exchange extends the expiry of that conversation's summary and its recent unsummarized messages.
 
 ## Moderation
 
@@ -210,6 +218,7 @@ The [Makefile](../Makefile) controls build/container operations. Its variables a
 | --- | --- | --- |
 | `IMAGE_NAME`, `CONTAINER_NAME` | `zenbot` | Image and container names. |
 | `DOCKER`, `GO` | `docker`, `go` | Tool executables. |
+| `PASTOR_TOKEN_ENV` | `PASTOR_READ_TOKEN` | Name of the host environment variable holding a read-only token for the private Pastor module. `make build` passes it to Docker as the BuildKit secret `pastor_token` when it is set. Build-time only; the application never reads it. |
 | `APP_DIR` | `/app` | Container mount destination base; does not change image working directory or entrypoint. |
 | `CONFIG_FILE` | local `config.toml` if present, otherwise `config.example.toml` | Read-only configuration mount source. |
 | `ENV_FILE` | repository `.env` | Optional Docker environment file. |
@@ -225,4 +234,6 @@ The [Makefile](../Makefile) controls build/container operations. Its variables a
 
 The [`.env.example`](../.env.example) is a template for Docker's environment-file format. A native process needs its environment supplied separately and still requires `config.toml` in its working directory.
 
-Implementation references: [top-level loading](../internal/config/config.go), [agent resolution](../internal/config/agent_config.go), [value lookup](../internal/config/value_reader.go), [profiling resolution](../internal/config/profiling_config.go), [runtime composition](../cmd/zenbot/main.go), and [SQLite startup](../internal/repository/sqlite/database.go).
+The Makefile also exports `GOPRIVATE` with the Pastor module path appended, so `make check` and `make compile` fetch that module directly with your git credentials. The Pastor token belongs in the build shell's environment, not in `.env`: `make run` would pass an `.env` entry into the running container, which has no use for it. See [private module access](development.md#private-module-access).
+
+Implementation references: [top-level loading](../internal/config/config.go), [agent resolution](../internal/config/agent_config.go), [value lookup](../internal/config/value_reader.go), [profiling resolution](../internal/config/profiling_config.go), [runtime composition](../cmd/zenbot/main.go), [agent settings mapped onto the loop](../cmd/zenbot/agent_config.go), and [SQLite startup](../internal/repository/sqlite/database.go).

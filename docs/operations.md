@@ -20,7 +20,7 @@ separate temporary files.
 
 | Command | Effect |
 | --- | --- |
-| `make build` | Build the Docker image; does not deploy it |
+| `make build` | Build the Docker image; does not deploy it. Needs a read-only token for the private Pastor module in `PASTOR_READ_TOKEN`; see [private module access](development.md#private-module-access) |
 | `make run` / `make restart` | Stop/remove the named container and recreate it |
 | `make start` | Start an existing stopped container |
 | `make stop` | Stop the container if present |
@@ -98,6 +98,30 @@ or unsupported extra columns in a table requiring a rebuild cause startup to
 fail rather than silently discard data. Investigate the reported schema issue
 against a backup; do not use `fresh-db` as an upgrade repair shortcut.
 
+The current schema version is 6. Version 6 adds two columns to
+`agent_memory_summary`, `coverage_version` and `covered_message_ids`, which
+record exactly which stored messages a conversation summary covers. Opening a
+version-5 (or older) file with this build upgrades it in place during startup.
+
+**The upgrade is one-way and takes no backup.** There is no downgrade, and an
+older binary refuses a version-6 file at startup, reporting that the schema
+version is newer than it supports. Going back to an older build therefore means
+restoring a database backup taken before the upgrade, and losing what was
+written after it. Run the backup target before deploying a build that raises
+the schema version:
+
+```sh
+make backup-db     # stops the container, writes and verifies a snapshot
+make build
+make run           # first start upgrades the schema
+```
+
+Copy the snapshot to independent storage before starting the new build. A
+summary written before the upgrade keeps its text; because it has no exact
+coverage, it hides none of the raw messages, so the agent may briefly see some
+older exchanges both in the summary and verbatim until the next summary is
+written. No operator action is needed for that.
+
 Keep an independent backup before upgrading. For schema changes, use the
 [development tests](development.md), including schema-upgrade cases.
 
@@ -147,6 +171,10 @@ profiling when finished if you do not need its overhead or exposed endpoint.
 | SQLite cannot open database | Exact `dbPath`, directory permissions, available disk space, valid SQLite file |
 | SQLite database busy | Another process using the same file; stop duplicate bot instances |
 | Backup/check fails | Docker availability, built image, configured database filename and permissions |
+| Image build fails at `go mod download` | `PASTOR_READ_TOKEN` is unset in the build shell, or the token cannot read the Pastor repository |
+| Local `go` command cannot fetch `github.com/ArteomBalanuta/pastor` | `GOPRIVATE` covers the module and your git credentials for github.com can read it |
+| Startup reports a schema version newer than supported | An older binary is opening a database already upgraded by a newer one; run the newer build or restore the pre-upgrade backup |
+| Agent replies `failed: the agent's answer is incomplete` with receipts | A model call, the work-time limit, or an output check failed after tools ran; read the receipts and do not repeat committed or unknown actions |
 | Bot connects but cannot moderate | Server-side moderator rights and application caller role are separate |
 | Agent disabled/unavailable | `[agent].enabled`, reachable base endpoint, creator trip, API key and capability gates |
 | Provider unreachable in Docker | Container `localhost` is not the host; check deployment-specific networking |

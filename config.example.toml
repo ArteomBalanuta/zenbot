@@ -89,7 +89,9 @@ apiKeyEnv = "SATURN_AGENT_API_KEY"
 # Provider operation timeout in seconds, including eligible HTTP retry attempts.
 timeoutSeconds = 30
 
-# Whole agent-request deadline in milliseconds, covering model/tool work.
+# Whole agent-request deadline in milliseconds, covering model/tool work and the final answer.
+# The last min(30 s, a quarter of this value) is reserved for writing the answer:
+# with 180000, tool work must finish within 150 s. There is no separate key for the reserve.
 requestTimeoutMillis = 180000
 
 # Token budget per provider response; reasoning can share this budget.

@@ -5,14 +5,14 @@ the code and tests, not by historical migration or implementation plans.
 
 | Guide | Audience and scope |
 | --- | --- |
-| [Getting started](getting-started.md) | Prerequisites, Docker, local installation, first commands |
-| [Configuration](configuration.md) | TOML keys, environment overrides, defaults, limitations |
+| [Getting started](getting-started.md) | Prerequisites including access to the private Pastor module, Docker, local installation, first commands |
+| [Configuration](configuration.md) | TOML keys, environment overrides, defaults, the final-response reserve, limitations |
 | [Commands](commands.md) | Syntax, aliases, roles, and action semantics |
 | [Architecture](architecture.md) | Components, ownership, data flow, persistence boundaries |
-| [Agent](agent.md) | Model loop, tools, context, permissions, recovery, extension points |
-| [Agent capability testing](agent-testing.md) | Python suite, real-model evaluation, read-only live chat checks |
-| [Operations](operations.md) | Lifecycle, SQLite backups and upgrades, profiling, troubleshooting |
-| [Development](development.md) | Building, tests, resources, source layout, provider evaluation |
+| [Agent](agent.md) | What Zenbot owns and what the Pastor library owns; tool-loop diagrams, tools, context, memory, permissions, recovery, extension points |
+| [Agent capability testing](agent-testing.md) | Python suite and the Go bridge it drives, real-model evaluation, read-only live chat checks |
+| [Operations](operations.md) | Lifecycle, SQLite backups and one-way schema upgrades, profiling, troubleshooting |
+| [Development](development.md) | Building, private module access, tests, the scripted harness and golden files, source layout, provider evaluation |
 | [Contributing](../CONTRIBUTING.md) | Change and review expectations |
 | [Agent guide](../AGENTS.md) | Repository map and working rules for coding agents |
 | [Security](../SECURITY.md) | Sensitive data, trust boundaries, vulnerability reporting |
