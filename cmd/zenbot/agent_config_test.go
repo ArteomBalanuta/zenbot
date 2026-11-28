@@ -53,22 +53,50 @@ func (agentConfigReadTool) Execute(_ context.Context, _ pastor.Context, args jso
 
 func TestPastorConfigMapsResolvedLimits(t *testing.T) {
 	resolved := agentConfigResolved(t)
+	resolved.MaxSteps, resolved.MaxTools, resolved.MaxToolCalls = 11, 7, 13
+	resolved.MaxCallsPerTool, resolved.MaxToolFailures, resolved.ToolTimeoutMillis = 5, 3, 2500
+	resolved.MaxPromptChars, resolved.MaxOutputChars = 9001, 7001
+	resolved.MaxContextTokens, resolved.ContextReserveTokens = 20000, 1500
+	resolved.NoReplyMarker = "[[TEST_NO_REPLY]]"
 	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("ok", nil, "stop") })
 	cfg := newPastorConfig(resolved, agentParts{Model: model, Policy: pastor.DefaultPolicy{}})
 	if _, err := pastor.New(cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := pastor.Limits{
-		MaxSteps: resolved.MaxSteps, MaxToolCalls: resolved.MaxTools, MaxCallsPerTool: resolved.MaxCallsPerTool,
-		MaxToolFailures: resolved.MaxToolFailures, ToolTimeout: time.Duration(resolved.ToolTimeoutMillis) * time.Millisecond,
-	}
+	want := pastor.Limits{MaxSteps: 11, MaxToolCalls: 7, MaxCallsPerTool: 5, MaxToolFailures: 3, ToolTimeout: 2500 * time.Millisecond}
 	if cfg.Limits != want {
 		t.Fatalf("limits = %+v, want %+v", cfg.Limits, want)
 	}
-	if cfg.MaxPromptChars != resolved.MaxPromptChars || cfg.MaxContextTokens != resolved.MaxContextTokens ||
-		cfg.ContextReserveTokens != resolved.ContextReserveTokens || cfg.MaxOutputChars != resolved.MaxOutputChars ||
-		cfg.NoReplyMarker != resolved.NoReplyMarker {
+	if cfg.MaxPromptChars != 9001 || cfg.MaxOutputChars != 7001 || cfg.MaxContextTokens != 20000 ||
+		cfg.ContextReserveTokens != 1500 || cfg.NoReplyMarker != "[[TEST_NO_REPLY]]" {
 		t.Fatalf("bounds not mapped: %+v", cfg)
+	}
+}
+
+func TestPastorConfigFinalResponseReserve(t *testing.T) {
+	cases := []struct {
+		millis int
+		want   func(time.Duration) bool
+		label  string
+	}{
+		{180000, func(d time.Duration) bool { return d == 30*time.Second }, "30s"},
+		{20000, func(d time.Duration) bool { return d == 5*time.Second }, "5s"},
+		{1, func(d time.Duration) bool { return d > 0 && d < time.Millisecond }, "positive and below the timeout"},
+	}
+	model := agentConfigModel(func(llm.LlmRequest) llm.LlmResponse { return llm.NewLlmResponse("ok", nil, "stop") })
+	for _, c := range cases {
+		resolved := agentConfigResolved(t)
+		resolved.RequestTimeoutMillis = c.millis
+		cfg := newPastorConfig(resolved, agentParts{Model: model, Policy: pastor.DefaultPolicy{}})
+		if !c.want(cfg.FinalResponseReserve) {
+			t.Fatalf("timeout %dms: reserve %v, want %s", c.millis, cfg.FinalResponseReserve, c.label)
+		}
+		if _, err := pastor.New(cfg); err != nil {
+			t.Fatalf("timeout %dms: %v", c.millis, err)
+		}
+	}
+	if got := agentFinalResponseReserve(config.ResolvedAgentConfig{}); got != time.Nanosecond {
+		t.Fatalf("zero timeout reserve = %v, want 1ns", got)
 	}
 }
 
@@ -124,9 +152,9 @@ func TestPastorAgentOffersOnlyHostTools(t *testing.T) {
 
 func TestAgentRuntimeConfigMapsAdmission(t *testing.T) {
 	resolved := agentConfigResolved(t)
+	resolved.MaxConcurrentRequests, resolved.QueueCapacity, resolved.RequestTimeoutMillis = 3, 7, 45000
 	got := newAgentRuntimeConfig(resolved)
-	if got.MaxConcurrent != resolved.MaxConcurrentRequests || got.QueueCapacity != resolved.QueueCapacity ||
-		got.RequestTimeout != time.Duration(resolved.RequestTimeoutMillis)*time.Millisecond {
+	if got.MaxConcurrent != 3 || got.QueueCapacity != 7 || got.RequestTimeout != 45*time.Second {
 		t.Fatalf("runtime config = %+v", got)
 	}
 	if got.Settled != nil {

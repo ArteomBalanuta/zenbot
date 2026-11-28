@@ -72,7 +72,19 @@ func newPastorConfig(resolved config.ResolvedAgentConfig, parts agentParts) past
 		MaxOutputChars:       resolved.MaxOutputChars,
 		NoReplyMarker:        resolved.NoReplyMarker,
 		EvidenceSchemas:      agentEvidenceSchemas(),
+		FinalResponseReserve: agentFinalResponseReserve(resolved),
 	}
+}
+
+// agentFinalResponseReserve keeps Pastor's final-response reserve inside the
+// request deadline: a quarter of the request timeout, at most 30 seconds.
+// Zero would be replaced by Pastor's 30 second default, so the floor is 1ns.
+func agentFinalResponseReserve(resolved config.ResolvedAgentConfig) time.Duration {
+	reserve := min(30*time.Second, time.Duration(resolved.RequestTimeoutMillis)*time.Millisecond/4)
+	if reserve <= 0 {
+		return time.Nanosecond
+	}
+	return reserve
 }
 
 // newAgentRuntimeConfig maps the resolved admission settings onto the Pastor
