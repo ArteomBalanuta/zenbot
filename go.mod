@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.27.1
 
 require (
+	github.com/ArteomBalanuta/pastor v0.0.0-20261027130134-8ab2c940d63b
 	github.com/BurntSushi/toml v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/rqlite/sql v0.0.0-20260224021119-1b2524a41372
@@ -13,7 +14,6 @@ require (
 )
 
 require (
-	github.com/ArteomBalanuta/pastor v0.0.0-20261027130134-8ab2c940d63b // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
