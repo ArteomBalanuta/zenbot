@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 )
 
 type namedQueryRepositoryStub struct {

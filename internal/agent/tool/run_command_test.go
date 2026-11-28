@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	"zenbot/internal/command"
 )
 
@@ -73,7 +73,7 @@ func TestRunCommandDescriptorIsClosedBoundedAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Name() != "run_command" || d.Effect() != contract.Action || d.ResultMode() != contract.RoomDelivery || d.Idempotent() || d.Timeout() != 10*time.Second {
+	if d.Name() != "run_command" || d.Effect() != contract.Action || d.ResultMode() != contract.DeliveredOutput || d.Idempotent() || d.Timeout() != 10*time.Second {
 		t.Fatalf("descriptor=%#v", d)
 	}
 	if !strings.Contains(d.Description(), "Invoke this tool immediately") || !strings.Contains(d.Description(), "Do not answer with instructions") {
@@ -186,7 +186,7 @@ func TestRunCommandPreservesPartialGatewayReceiptsOnFailure(t *testing.T) {
 		executed.Status = status
 		gateway := &runCommandGatewayStub{result: executed}
 		result, err := (agenttool.RunCommand{Gateway: gateway}).Execute(context.Background(), caller, json.RawMessage(`{"command":"ping"}`))
-		if err != nil || !result.IsError || !result.EffectsCommitted || result.DeliveryCount != 1 || result.VerifiedRoomDelivery() {
+		if err != nil || !result.IsError || !result.EffectsCommitted || result.DeliveryCount != 1 || result.VerifiedDelivery() {
 			t.Fatalf("status=%s result=%#v err=%v", status, result, err)
 		}
 	}

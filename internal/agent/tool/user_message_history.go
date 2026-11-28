@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
-	"zenbot/internal/agent/tool/contract"
 	"zenbot/internal/repository"
 	"zenbot/internal/util"
 )

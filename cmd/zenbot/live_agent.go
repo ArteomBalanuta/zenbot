@@ -7,17 +7,14 @@ import (
 	"strings"
 	"time"
 
-	"zenbot/internal/agent/assemble"
+	"github.com/ArteomBalanuta/pastor"
 	"zenbot/internal/agent/commandgateway"
+	"zenbot/internal/agent/delivery"
 	"zenbot/internal/agent/live"
-	"zenbot/internal/agent/llm"
-	"zenbot/internal/agent/llm/openai"
-	"zenbot/internal/agent/observability"
 	"zenbot/internal/agent/participation"
-	"zenbot/internal/agent/prompt"
-	"zenbot/internal/agent/runtime"
+	"zenbot/internal/agent/policy"
+	"zenbot/internal/agent/recent"
 	"zenbot/internal/agent/tool"
-	"zenbot/internal/agent/turn"
 	"zenbot/internal/command"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/common"
@@ -38,48 +35,25 @@ type liveAgent struct {
 type agentRepositories interface {
 	repository.AgentConversationRepository
 	repository.AgentUserMessageHistoryRepository
-	repository.AgentMemoryRepository
-	repository.AgentToolEvidenceRepository
-	repository.AgentMemorySummaryRepository
+	pastor.MemoryRepository
 }
 
-func newAgentMemory(resolved config.ResolvedAgentConfig, db agentRepositories, client llm.LlmClient) (*turn.TurnMemory, error) {
-	compactor := &turn.MemoryCompactor{Summarizer: live.ModelConversationSummarizer{Client: client, MaxOutputChars: resolved.MemorySummaryMaxChars}}
-	memory, err := turn.NewTurnMemory(live.PersistentMemoryStore{
-		Repository:             db,
-		ToolEvidenceRepository: db,
-		Turns:                  resolved.MemoryTurns,
-		TTL:                    resolved.MemoryTTL,
-		Compactor:              compactor,
-		RawTurnLimit:           resolved.MemoryRawTurns,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &memory, nil
-}
-
-func outputFinalizer(resolved config.ResolvedAgentConfig) (live.OutputFinalizer, error) {
-	return live.NewOutputFinalizer(resolved.NoReplyMarker, resolved.MaxOutputChars)
-}
-
-func newAgentToolLoop(resolved config.ResolvedAgentConfig, db repository.AgentUserMessageHistoryRepository, assembler *assemble.Assembler, catalog *prompt.Catalog, client llm.LlmClient, directory tool.RoomUserDirectory, gateway commandgateway.Gateway) (*live.ToolLoop, error) {
-	if db == nil || assembler == nil || catalog == nil || client == nil || directory == nil || gateway == nil {
+// newAgentTools returns the production tool inventory in a fixed order: the
+// native reads, one tool per agent command and, with SQL enabled, the
+// database tools.
+func newAgentTools(resolved config.ResolvedAgentConfig, db repository.AgentUserMessageHistoryRepository, directory tool.RoomUserDirectory, gateway commandgateway.Gateway) ([]pastor.Tool, error) {
+	if db == nil || directory == nil || gateway == nil {
 		return nil, fmt.Errorf("agent tool composition is incomplete")
 	}
 	if err := commandcatalog.ValidateAgentContracts(); err != nil {
 		return nil, fmt.Errorf("agent command catalog: %w", err)
 	}
-	baseTools := []tool.Tool{
+	tools := []pastor.Tool{
 		tool.UserMessageHistory{Repository: db, Limit: tool.MaxUserMessageHistory},
 		tool.RoomUsers{Directory: directory},
 	}
-	allowed := []string{"user_message_history", "room_users"}
-	tools := baseTools
 	for _, definition := range commandcatalog.AgentEntries() {
-		commandTool := tool.SaturnCommand{Definition: definition, Gateway: gateway}
-		tools = append(tools, commandTool)
-		allowed = append(allowed, commandTool.Name())
+		tools = append(tools, tool.SaturnCommand{Definition: definition, Gateway: gateway})
 	}
 	if resolved.SQL.Enabled {
 		queries, okQueries := db.(repository.AgentNamedQueryRepository)
@@ -89,15 +63,8 @@ func newAgentToolLoop(resolved config.ResolvedAgentConfig, db repository.AgentUs
 			return nil, fmt.Errorf("agent SQL repository composition is incomplete")
 		}
 		tools = append(tools, tool.DatabaseQuery{Repository: queries}, tool.DatabaseSchema{Repository: schema, Enabled: true}, tool.DatabaseSQL{Schema: schema, Repository: sqlRepo, Config: resolved.SQL})
-		allowed = append(allowed, "database_query", "database_schema", "database_sql")
 	}
-	return live.NewRegistryToolLoop(assembler, client, tools, allowed, turn.ExecutionLimits{
-		MaxSteps:        resolved.MaxSteps,
-		MaxToolCalls:    resolved.MaxTools,
-		MaxCallsPerTool: resolved.MaxCallsPerTool,
-		MaxToolFailures: resolved.MaxToolFailures,
-		ToolTimeout:     time.Duration(resolved.ToolTimeoutMillis) * time.Millisecond,
-	})
+	return tools, nil
 }
 
 func (a *liveAgent) Close() {
@@ -130,25 +97,6 @@ func resolveAgentCommandEngine(resolve func() common.Engine) func() common.Engin
 		}
 		return engine
 	}
-}
-
-func newAgentFailureSink(resolveEngine func() common.Engine) runtime.FailureSink {
-	return runtime.FailureSinkFunc(func(ctx context.Context, inv runtime.Invocation, cause error) {
-		if ctx.Err() != nil {
-			return
-		}
-		observability.Error(ctx, "agent.failure_reply.started", cause)
-		current := resolveEngine()
-		if current == nil {
-			observability.Error(ctx, "agent.failure_reply.failed", fmt.Errorf("current master is not constructed"))
-			return
-		}
-		if _, err := current.SendChatMessage(inv.Context().Nick(), live.FailureReply(cause), inv.Context().Whisper()); err != nil {
-			observability.Error(ctx, "agent.failure_reply.failed", err)
-			return
-		}
-		observability.Info(ctx, "agent.failure_reply.completed")
-	})
 }
 
 func trustedAgentSnapshot(engine common.Engine, creatorTrip string, adminTrips []string) participation.TrustedSnapshot {
@@ -196,11 +144,11 @@ func newLiveAgent(c *config.Config, engine any, conversationRepository agentRepo
 	if directory == nil {
 		return nil, fmt.Errorf("agent room directory is incomplete")
 	}
-	conversationContext, err := live.NewRepositoryConversationContextProvider(conversationRepository, resolved.ContextMessageLimit)
+	recentContext, err := recent.NewLoader(conversationRepository, resolved.ContextMessageLimit)
 	if err != nil {
 		return nil, fmt.Errorf("agent conversation context: %w", err)
 	}
-	conversationContext.BotNames = func() []string {
+	recentContext.BotNames = func() []string {
 		engine := resolveEngine()
 		names := []string{engine.GetName()}
 		if users := engine.GetActiveUsers(); users != nil {
@@ -212,44 +160,33 @@ func newLiveAgent(c *config.Config, engine any, conversationRepository agentRepo
 		}
 		return names
 	}
-	conversationContext.CommandPrefixes = func() []string { return common.CommandPrefixes(resolveEngine()) }
-	client, err := openai.New(openai.Config{Endpoint: resolved.Endpoint, Token: resolved.APIKey, Model: resolved.Model, MaxTokens: resolved.MaxTokens, ThinkingEnabled: resolved.ThinkingEnabled, MaxRetries: resolved.MaxRetries, RetryDelay: time.Duration(resolved.RetryBackoffMillis) * time.Millisecond, Timeout: resolved.Timeout}, nil)
+	recentContext.CommandPrefixes = func() []string { return common.CommandPrefixes(resolveEngine()) }
+	recentContext.Now = time.Now
+	agentModel, err := newAgentModel(resolved)
 	if err != nil {
 		return nil, fmt.Errorf("agent provider: %w", err)
 	}
-	memory, err := newAgentMemory(resolved, conversationRepository, client)
+	memory, err := newPersistentAgentMemory(resolved, conversationRepository, agentModel)
 	if err != nil {
 		return nil, fmt.Errorf("agent memory: %w", err)
 	}
-	catalog, err := prompt.NewCatalog(nil)
+	catalog, err := policy.NewCatalog()
 	if err != nil {
 		return nil, fmt.Errorf("agent prompts: %w", err)
 	}
-	assembler, err := assemble.New(assemble.Config{CreatorTrip: resolved.CreatorTrip, NoReplyMarker: resolved.NoReplyMarker, MaxPromptChars: resolved.MaxPromptChars, MaxContextTokens: resolved.MaxContextTokens, ContextReserveTokens: resolved.ContextReserveTokens}, catalog)
+	agentPolicy, err := policy.New(policy.Config{CreatorTrip: resolved.CreatorTrip, NoReplyMarker: resolved.NoReplyMarker}, catalog)
 	if err != nil {
-		return nil, fmt.Errorf("agent assembler: %w", err)
+		return nil, fmt.Errorf("agent policy: %w", err)
 	}
-	toolLoop, err := newAgentToolLoop(resolved, conversationRepository, assembler, catalog, client, directory, command.NewResolvingAgentCommandGateway(resolveAgentCommandEngine(resolveEngine)))
+	tools, err := newAgentTools(resolved, conversationRepository, directory, command.NewResolvingAgentCommandGateway(resolveAgentCommandEngine(resolveEngine)))
 	if err != nil {
 		return nil, fmt.Errorf("agent history tool: %w", err)
 	}
-	sink := runtime.SinkFunc(func(ctx context.Context, inv runtime.Invocation, result runtime.Result) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		current := resolveEngine()
-		if current == nil {
-			return fmt.Errorf("current master is not constructed")
-		}
-		_, err := current.SendChatMessage(inv.Context().Nick(), "\n"+result.Text(), inv.Context().Whisper())
-		return err
-	})
-	failure := newAgentFailureSink(resolveEngine)
-	finalizer, err := outputFinalizer(resolved)
+	agent, err := pastor.New(newPastorConfig(resolved, agentParts{Model: agentModel, Tools: tools, Policy: agentPolicy, Recent: recentContext.Load, Memory: memory}))
 	if err != nil {
-		return nil, fmt.Errorf("agent output finalizer: %w", err)
+		return nil, fmt.Errorf("agent composition: %w", err)
 	}
-	rt, err := runtime.NewWithFailureSink(runtime.Config{MaxConcurrent: resolved.MaxConcurrentRequests, QueueCapacity: resolved.QueueCapacity, RequestTimeout: time.Duration(resolved.RequestTimeoutMillis) * time.Millisecond}, live.Runner{Assembler: assembler, Client: client, Finalizer: finalizer, ConversationContext: conversationContext, ToolLoop: toolLoop, Memory: memory}, sink, failure)
+	rt, err := pastor.NewRuntime(newAgentRuntimeConfig(resolved), agent, delivery.Reply(resolveEngine), delivery.Failure(resolveEngine))
 	if err != nil {
 		return nil, err
 	}
@@ -284,52 +221,4 @@ func newLiveAgent(c *config.Config, engine any, conversationRepository agentRepo
 		Participation:   p,
 		DirectSubmitter: live.DirectSubmissionAdapter{Service: service, Factory: participation.NewInvocationFactory(nil), Snapshot: snapshot},
 	}, nil
-}
-
-func directAgentInvoker(c *config.Config, engine common.Engine, conversationRepository agentRepositories, directory tool.RoomUserDirectory) (command.DirectAgentInvoker, error) {
-	if c == nil {
-		return nil, fmt.Errorf("application config is nil")
-	}
-	resolved, err := c.Agent.Resolve(config.ValueReader{Environment: environmentValues()})
-	if err != nil {
-		return nil, fmt.Errorf("agent configuration: %w", err)
-	}
-	if !resolved.Enabled {
-		return nil, nil
-	}
-	if engine == nil {
-		return nil, fmt.Errorf("agent command gateway engine is incomplete")
-	}
-	if directory == nil {
-		return nil, fmt.Errorf("agent room directory is incomplete")
-	}
-	conversationContext, err := live.NewRepositoryConversationContextProvider(conversationRepository, resolved.ContextMessageLimit)
-	if err != nil {
-		return nil, fmt.Errorf("agent conversation context: %w", err)
-	}
-	client, err := openai.New(openai.Config{Endpoint: resolved.Endpoint, Token: resolved.APIKey, Model: resolved.Model, MaxTokens: resolved.MaxTokens, ThinkingEnabled: resolved.ThinkingEnabled, MaxRetries: resolved.MaxRetries, RetryDelay: time.Duration(resolved.RetryBackoffMillis) * time.Millisecond, Timeout: resolved.Timeout}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("agent provider: %w", err)
-	}
-	memory, err := newAgentMemory(resolved, conversationRepository, client)
-	if err != nil {
-		return nil, fmt.Errorf("agent memory: %w", err)
-	}
-	catalog, err := prompt.NewCatalog(nil)
-	if err != nil {
-		return nil, fmt.Errorf("agent prompts: %w", err)
-	}
-	assembler, err := assemble.New(assemble.Config{CreatorTrip: resolved.CreatorTrip, NoReplyMarker: resolved.NoReplyMarker, MaxPromptChars: resolved.MaxPromptChars, MaxContextTokens: resolved.MaxContextTokens, ContextReserveTokens: resolved.ContextReserveTokens}, catalog)
-	if err != nil {
-		return nil, fmt.Errorf("agent assembler: %w", err)
-	}
-	toolLoop, err := newAgentToolLoop(resolved, conversationRepository, assembler, catalog, client, directory, command.NewAgentCommandGateway(engine))
-	if err != nil {
-		return nil, fmt.Errorf("agent history tool: %w", err)
-	}
-	finalizer, err := outputFinalizer(resolved)
-	if err != nil {
-		return nil, fmt.Errorf("agent output finalizer: %w", err)
-	}
-	return live.DirectInvoker{Assembler: assembler, Client: client, ConversationContext: conversationContext, ToolLoop: toolLoop, Finalizer: finalizer, Memory: memory}, nil
 }

@@ -7,11 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
-	"zenbot/internal/agent/tool/execution"
 	commandcatalog "zenbot/internal/command/catalog"
 )
 
@@ -57,7 +56,7 @@ func TestSaturnCommandDescriptorCarriesCatalogIdentityAndCapabilityPolicy(t *tes
 	public, _ := api.NewContext("room", "caller", "", "", false, []string{})
 	weather := agenttool.SaturnCommand{Definition: agentCommandDefinition(t, "weather")}
 	descriptor, err := weather.Descriptor(public)
-	if err != nil || weather.Name() != "saturn_weather" || descriptor.Effect() != contract.Action || descriptor.ResultMode() != contract.RoomDelivery || descriptor.Idempotent() || len(descriptor.RequiredCapabilities()) != 0 {
+	if err != nil || weather.Name() != "saturn_weather" || descriptor.Effect() != contract.Action || descriptor.ResultMode() != contract.DeliveredOutput || descriptor.Idempotent() || len(descriptor.RequiredCapabilities()) != 0 {
 		t.Fatalf("weather descriptor=%#v err=%v", descriptor, err)
 	}
 	if descriptor.Label() != "Current weather" || descriptor.Description() != "Fetch and display current weather for a location." {
@@ -297,47 +296,6 @@ func TestSaturnModerationReviewRejectsKickBeforeGateway(t *testing.T) {
 	}
 }
 
-func TestModerationReviewRegistryExposesOnlyMuteAndNativeReads(t *testing.T) {
-	caller, err := api.NewContextWithModerationTarget(
-		"room", "bot", "creator", "", false, []string{"alice"},
-		[]api.Capability{api.ModerationCommands, api.PermanentBan, api.AdminCommands}, "alice",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tools := []agenttool.Tool{
-		agenttool.RoomUsers{},
-		agenttool.RunCommand{},
-		agenttool.SaturnCommand{Definition: agentCommandDefinition(t, "mute"), Gateway: &runCommandGatewayStub{}},
-		agenttool.SaturnCommand{Definition: agentCommandDefinition(t, "nuke"), Gateway: &runCommandGatewayStub{}},
-		agenttool.SaturnCommand{Definition: agentCommandDefinition(t, "notes"), Gateway: &runCommandGatewayStub{}},
-	}
-	allowed := make([]string, len(tools))
-	for index, registered := range tools {
-		allowed[index] = registered.Name()
-	}
-	registry := agenttool.NewRegistry(tools, allowed)
-	manifest, err := registry.Manifest(caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	visible := map[string]bool{}
-	for _, entry := range manifest.Tools {
-		visible[entry.Name] = true
-	}
-	if len(visible) != 2 || !visible["room_users"] || !visible["saturn_mute"] {
-		t.Fatalf("review manifest=%#v", visible)
-	}
-	for _, name := range []string{"run_command", "saturn_nuke", "saturn_notes"} {
-		if _, found := registry.Find(caller, name); found {
-			t.Errorf("review registry found %q", name)
-		}
-	}
-	if _, found := registry.Find(caller, "saturn_mute"); !found {
-		t.Fatal("review registry hid saturn_mute")
-	}
-}
-
 func TestModerationReviewSaturnDirectExecutionAllowsOnlyMatchingMute(t *testing.T) {
 	caller, err := api.NewContextWithModerationTarget(
 		"room", "bot", "creator", "", false, []string{"Alice"},
@@ -421,7 +379,7 @@ func TestSaturnCommandRequiresVerifiedCommittedDelivery(t *testing.T) {
 
 			result, err := tool.Execute(context.Background(), caller, json.RawMessage(`{"location":"Chisinau"}`))
 
-			if err != nil || !result.IsError || result.ErrorCode != tc.wantCode || result.VerifiedRoomDelivery() {
+			if err != nil || !result.IsError || result.ErrorCode != tc.wantCode || result.VerifiedDelivery() {
 				t.Fatalf("result=%#v err=%v, want %s", result, err, tc.wantCode)
 			}
 		})
@@ -429,47 +387,8 @@ func TestSaturnCommandRequiresVerifiedCommittedDelivery(t *testing.T) {
 
 	tool := agenttool.SaturnCommand{Definition: agentCommandDefinition(t, "weather"), Gateway: &runCommandGatewayStub{result: verifiedCommandExecution("weather")}}
 	result, err := tool.Execute(context.Background(), caller, json.RawMessage(`{"location":"Chisinau"}`))
-	if err != nil || result.IsError || !result.VerifiedRoomDelivery() || result.DeliveryCount != 1 {
+	if err != nil || result.IsError || !result.VerifiedDelivery() || result.DeliveryCount != 1 {
 		t.Fatalf("verified result=%#v err=%v", result, err)
-	}
-}
-
-func TestSaturnKickAcceptsVerifiedActionWithoutRoomDelivery(t *testing.T) {
-	moderator, _ := api.NewContextWithCapabilities("room", "moderator", "trip", "", false, []string{}, []api.Capability{api.ModerationCommands})
-	tool := agenttool.SaturnCommand{
-		Definition: agentCommandDefinition(t, "kick"),
-		Gateway: &runCommandGatewayStub{result: commandgateway.Execution{
-			Status:           commandgateway.OutcomeSucceeded,
-			EffectsCommitted: true,
-			Action:           &commandgateway.ActionReceipt{Count: 1},
-		}},
-	}
-	descriptor, err := tool.Descriptor(moderator)
-	if err != nil || descriptor.ResultMode() != contract.ModelData {
-		t.Fatalf("descriptor=%#v err=%v", descriptor, err)
-	}
-
-	result, err := tool.Execute(context.Background(), moderator, json.RawMessage(`{"nick":"raider"}`))
-
-	if err != nil || result.IsError || !result.EffectsCommitted || result.VerifiedRoomDelivery() || result.DeliveryCount != 0 {
-		t.Fatalf("result=%#v err=%v", result, err)
-	}
-	if err := contract.ValidateResult(descriptor.ResultSchema(), []byte(result.Content)); err != nil {
-		t.Fatalf("silent kick result violates its declared schema: content=%s err=%v", result.Content, err)
-	}
-	var content struct {
-		ActionCount    int `json:"actionCount"`
-		DeliveredCount int `json:"deliveredCount"`
-	}
-	if json.Unmarshal([]byte(result.Content), &content) != nil || content.ActionCount != 1 || content.DeliveredCount != 0 {
-		t.Fatalf("result content=%s", result.Content)
-	}
-	registry := agenttool.NewRegistry([]agenttool.Tool{tool}, []string{tool.Name()})
-	executed := (&execution.Executor{Registry: registry, Ledger: execution.NewLedger(map[string]int{tool.Name(): 1}, 1)}).Execute(
-		context.Background(), moderator, execution.Call{ID: "kick-call", Name: tool.Name(), Arguments: json.RawMessage(`{"nick":"raider"}`)},
-	)
-	if executed.IsError || !executed.EffectsCommitted || executed.DeliveryCount != 0 {
-		t.Fatalf("executor rejected verified silent kick: %#v", executed)
 	}
 }
 

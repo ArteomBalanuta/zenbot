@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	agentsql "zenbot/internal/agent/sql"
-	"zenbot/internal/agent/tool/contract"
 	"zenbot/internal/config"
 	"zenbot/internal/repository"
 )

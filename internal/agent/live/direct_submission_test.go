@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/ArteomBalanuta/pastor"
+	"github.com/ArteomBalanuta/pastor/llm"
 
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/participation"
-	"zenbot/internal/agent/runtime"
 	"zenbot/internal/model"
 )
 
@@ -117,32 +117,32 @@ func TestDirectSubmissionAdapterRejectsInvalidInputWithoutSubmit(t *testing.T) {
 	}
 }
 
-type directRuntimeOrderingRunner struct {
-	result  runtime.Result
-	started chan struct{}
-	after   chan struct{}
-	mu      sync.Mutex
-	order   []string
-	runs    int
+// directDeliveryOrder records the delivery boundary of one direct request.
+// As a pastor.MemoryStore it sees the exchange the runtime remembers.
+type directDeliveryOrder struct {
+	after chan struct{}
+	mu    sync.Mutex
+	order []string
+	runs  int
 }
 
-func (r *directRuntimeOrderingRunner) Run(context.Context, runtime.Invocation) (runtime.Result, error) {
-	r.mu.Lock()
-	r.runs++
-	r.mu.Unlock()
-	close(r.started)
-	return r.result, nil
+func (r *directDeliveryOrder) Load(context.Context, pastor.Context) ([]pastor.Message, error) {
+	return []pastor.Message{}, nil
 }
 
-func (r *directRuntimeOrderingRunner) AfterDelivery(context.Context, runtime.Invocation, runtime.Result) error {
-	r.mu.Lock()
-	r.order = append(r.order, "after-delivery")
-	r.mu.Unlock()
+func (r *directDeliveryOrder) AppendTurn(context.Context, pastor.Context, string, string, []pastor.Evidence) error {
+	r.record("after-delivery")
 	close(r.after)
 	return nil
 }
 
-func (r *directRuntimeOrderingRunner) recorded() ([]string, int) {
+func (r *directDeliveryOrder) record(step string) {
+	r.mu.Lock()
+	r.order = append(r.order, step)
+	r.mu.Unlock()
+}
+
+func (r *directDeliveryOrder) recorded() ([]string, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.order...), r.runs
@@ -152,14 +152,15 @@ func TestAcceptedDirectSubmissionRunsUnderRuntimeContextAfterCallerCancellation(
 	caller, cancelCaller := context.WithCancel(context.Background())
 	defer cancelCaller()
 	started := make(chan context.Context, 1)
-	rt, err := runtime.New(runtime.Config{MaxConcurrent: 1, QueueCapacity: 0}, runtime.RunnerFunc(func(ctx context.Context, _ runtime.Invocation) (runtime.Result, error) {
-		started <- ctx
+	scripted := pastor.ModelFunc(func(ctx context.Context, _ llm.LlmRequest) (llm.LlmResponse, error) {
+		select {
+		case started <- ctx:
+		default:
+		}
 		<-ctx.Done()
-		return runtime.Result{}, ctx.Err()
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+		return llm.LlmResponse{}, ctx.Err()
+	})
+	rt := scriptedRuntime(t, scriptedAgent(t, scripted, nil, nil), nil, nil)
 	service := RuntimeService{Runtime: rt}
 	adapter := DirectSubmissionAdapter{Service: service, Factory: participation.NewInvocationFactory(nil), Snapshot: func() participation.TrustedSnapshot {
 		return participation.TrustedSnapshot{Room: "room", Users: []string{"alice"}}
@@ -188,29 +189,46 @@ func TestAcceptedDirectSubmissionRunsUnderRuntimeContextAfterCallerCancellation(
 
 func TestDirectSubmissionAdapterDefersPersistenceToRuntimeDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		result    runtime.Result
-		sinkErr   error
-		wantAfter bool
-		wantOrder []string
+		name        string
+		answer      string
+		sinkErr     error
+		wantSink    bool
+		wantAfter   bool
+		wantFailure bool
+		wantOrder   []string
 	}{
-		{name: "visible reply", result: runtime.NewResult("direct-visible", "answer", true), wantAfter: true, wantOrder: []string{"sink", "after-delivery"}},
-		{name: "sink failure", result: runtime.NewResult("direct-sink-failure", "answer", true), sinkErr: errors.New("sink failure"), wantOrder: []string{"sink"}},
-		{name: "no reply", result: runtime.NewResult("direct-no-reply", "", false), wantOrder: nil},
+		{name: "visible reply", answer: "answer", wantSink: true, wantAfter: true, wantOrder: []string{"sink", "after-delivery"}},
+		{name: "sink failure", answer: "answer", sinkErr: errors.New("sink failure"), wantSink: true, wantOrder: []string{"sink"}},
+		// A direct request must be answered, so a declined reply is a failed
+		// turn: nothing is delivered and nothing is remembered.
+		{name: "no reply", answer: "NO_REPLY", wantFailure: true, wantOrder: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &directRuntimeOrderingRunner{result: tc.result, started: make(chan struct{}), after: make(chan struct{})}
-			delivered := make(chan struct{})
-			rt, err := runtime.New(runtime.Config{MaxConcurrent: 1, QueueCapacity: 0}, runner, runtime.SinkFunc(func(context.Context, runtime.Invocation, runtime.Result) error {
-				runner.mu.Lock()
-				runner.order = append(runner.order, "sink")
-				runner.mu.Unlock()
-				close(delivered)
-				return tc.sinkErr
-			}))
+			recorder := &directDeliveryOrder{after: make(chan struct{})}
+			started := make(chan struct{})
+			scripted := pastor.ModelFunc(func(context.Context, llm.LlmRequest) (llm.LlmResponse, error) {
+				recorder.mu.Lock()
+				recorder.runs++
+				first := recorder.runs == 1
+				recorder.mu.Unlock()
+				if first {
+					close(started)
+				}
+				return llm.NewLlmResponse(tc.answer, nil, "stop"), nil
+			})
+			memory, err := pastor.NewMemoryWithStore(recorder)
 			if err != nil {
 				t.Fatal(err)
 			}
+			delivered := make(chan struct{})
+			failed := make(chan struct{})
+			rt := scriptedRuntime(t, scriptedAgent(t, scripted, nil, memory), func(context.Context, pastor.Request, pastor.Result) error {
+				recorder.record("sink")
+				close(delivered)
+				return tc.sinkErr
+			}, func(context.Context, pastor.Request, error) {
+				close(failed)
+			})
 			service := RuntimeService{Runtime: rt}
 			adapter := DirectSubmissionAdapter{Service: service, Factory: participation.NewInvocationFactory(nil), Snapshot: func() participation.TrustedSnapshot {
 				return participation.TrustedSnapshot{Room: "room", Users: []string{"alice"}}
@@ -220,14 +238,14 @@ func TestDirectSubmissionAdapterDefersPersistenceToRuntimeDelivery(t *testing.T)
 				t.Fatal(err)
 			}
 			select {
-			case <-runner.started:
+			case <-started:
 			case <-time.After(time.Second):
 				rt.Close()
 				t.Fatal("direct invocation did not reach the runtime")
 			}
-			// Runner entry is not delivery completion. Closing the runtime before
+			// Model entry is not delivery completion. Closing the runtime before
 			// the sink runs can cancel the delivery this test intends to verify.
-			if tc.result.ShouldReply() {
+			if tc.wantSink {
 				select {
 				case <-delivered:
 				case <-time.After(time.Second):
@@ -237,14 +255,22 @@ func TestDirectSubmissionAdapterDefersPersistenceToRuntimeDelivery(t *testing.T)
 			}
 			if tc.wantAfter {
 				select {
-				case <-runner.after:
+				case <-recorder.after:
 				case <-time.After(time.Second):
 					rt.Close()
 					t.Fatal("successful direct delivery did not reach runtime post-delivery")
 				}
 			}
+			if tc.wantFailure {
+				select {
+				case <-failed:
+				case <-time.After(time.Second):
+					rt.Close()
+					t.Fatal("declined direct reply did not reach the failure sink")
+				}
+			}
 			rt.Close()
-			order, runs := runner.recorded()
+			order, runs := recorder.recorded()
 			if runs != 1 {
 				t.Fatalf("runtime runs=%d, want 1", runs)
 			}

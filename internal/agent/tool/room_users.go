@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"golang.org/x/text/cases"
 	"zenbot/internal/agent/api"
-	"zenbot/internal/agent/tool/contract"
+	"zenbot/internal/agent/room"
 )
 
 const roomUsersName = "room_users"
@@ -19,7 +20,7 @@ const defaultRoomUsersMaximum = 200
 var unicodeCaseFold = cases.Fold()
 
 // RoomUserSnapshot is a read-only managed-room user snapshot.
-type RoomUserSnapshot = contract.RoomUserSnapshot
+type RoomUserSnapshot = room.UserSnapshot
 
 // RoomUserDirectory is intentionally narrow so agent tools do not depend on core.
 type RoomUserDirectory interface {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zenbot/internal/agent/tool/contract"
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/listener/snapshot"
 )
 
@@ -51,7 +51,7 @@ func TestSourceObservationAuditEmptyAndMalformedSnapshotsAfterFailedDelivery(t *
 			if tc.observed && (!strings.Contains(string(envelope.Data), `"count":0`) || !strings.Contains(string(envelope.Data), `"users":[]`)) {
 				t.Fatalf("empty observation lost: %s", result.Envelope())
 			}
-			if !result.IsError || result.DeliveryCount != 0 || result.ActionCount != 0 || result.VerifiedRoomDelivery() || session.closed != 1 {
+			if !result.IsError || result.DeliveryCount != 0 || result.ActionCount != 0 || result.VerifiedDelivery() || session.closed != 1 {
 				t.Fatalf("receipts=%+v closed=%d", result, session.closed)
 			}
 		})

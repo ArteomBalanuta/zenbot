@@ -3,11 +3,11 @@ package tool_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/ArteomBalanuta/pastor/contract"
 	"testing"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 )
 
 func TestSaturnVerifiedSilentActionsUseModelDataAndNeedPositiveEvidence(t *testing.T) {
