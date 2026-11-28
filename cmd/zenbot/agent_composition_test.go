@@ -21,6 +21,7 @@ import (
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	"zenbot/internal/agent/delivery"
+	"zenbot/internal/agent/live"
 	"zenbot/internal/agent/policy"
 	"zenbot/internal/agent/tool"
 	"zenbot/internal/command"
@@ -261,9 +262,11 @@ func TestCompositionOffersEachCallerExactlyItsAuthorizedTools(t *testing.T) {
 	tools := compositionTools(t, true, &compositionGateway{})
 	public := compositionCommandTools(commandcatalog.AgentPublic)
 	moderation := compositionCommandTools(commandcatalog.AgentModerator)
-	creatorOnly := compositionCommandTools(commandcatalog.AgentPermanentBan, commandcatalog.AgentAdmin)
-	if len(public) == 0 || len(moderation) == 0 || len(creatorOnly) == 0 || len(public)+len(moderation)+len(creatorOnly) != len(commandcatalog.AgentEntries()) {
-		t.Fatalf("access classes do not partition the agent catalog: public=%d moderation=%d creator=%d", len(public), len(moderation), len(creatorOnly))
+	permanentBan := compositionCommandTools(commandcatalog.AgentPermanentBan)
+	administration := compositionCommandTools(commandcatalog.AgentAdmin)
+	if len(public) == 0 || len(moderation) == 0 || len(permanentBan) == 0 || len(administration) == 0 ||
+		len(public)+len(moderation)+len(permanentBan)+len(administration) != len(commandcatalog.AgentEntries()) {
+		t.Fatalf("access classes do not partition the agent catalog: public=%d moderation=%d permanent ban=%d administration=%d", len(public), len(moderation), len(permanentBan), len(administration))
 	}
 	// read_tool_result is the runtime's result-retrieval helper beside the
 	// reads; database_query is the fixed named-query surface every caller has
@@ -290,8 +293,21 @@ func TestCompositionOffersEachCallerExactlyItsAuthorizedTools(t *testing.T) {
 		{
 			name: "creator", trip: compositionCreatorTrip,
 			capabilities: []string{api.DynamicSQL, api.ModerationCommands, api.PermanentBan, api.AdminCommands},
-			want:         compositionSorted(reads, public, moderation, creatorOnly, []string{"database_schema", "database_sql"}),
+			want:         compositionSorted(reads, public, moderation, permanentBan, administration, []string{"database_schema", "database_sql"}),
 			has:          []string{"saturn_kick", "saturn_ban", "saturn_nuke", "saturn_prefix", "saturn_sql", "saturn_restart", "database_sql"},
+		},
+		// Each capability opens its own command class and no other.
+		{
+			name: "permanent-ban-only", trip: "BanTrp", capabilities: []string{api.PermanentBan},
+			want:  compositionSorted(reads, public, permanentBan),
+			has:   []string{"saturn_ban", "saturn_unban", "saturn_unbanall", "saturn_nuke"},
+			lacks: []string{"saturn_prefix", "saturn_sql", "saturn_restart", "saturn_access", "saturn_kick", "saturn_mute", "database_sql"},
+		},
+		{
+			name: "administration-only", trip: "AdmTrp", capabilities: []string{api.AdminCommands},
+			want:  compositionSorted(reads, public, administration),
+			has:   []string{"saturn_prefix", "saturn_sql", "saturn_restart", "saturn_access"},
+			lacks: []string{"saturn_ban", "saturn_unban", "saturn_unbanall", "saturn_nuke", "saturn_kick", "saturn_mute", "database_sql"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,6 +482,151 @@ func TestCompositionDeliveredCommandThenNoReplyMarkerOwnsDelivery(t *testing.T) 
 	}
 }
 
+// compositionObservation is the result envelope the model received for one
+// tool call.
+type compositionObservation struct {
+	Tool             string               `json:"tool"`
+	Status           string               `json:"status"`
+	Code             string               `json:"code"`
+	EffectState      contract.EffectState `json:"effectState"`
+	EffectsCommitted bool                 `json:"effectsCommitted"`
+	DeliveryCount    int                  `json:"deliveryCount"`
+	ActionCount      int                  `json:"actionCount"`
+	Raw              string               `json:"-"`
+}
+
+// compositionTurn is what one scripted turn produced.
+type compositionTurn struct {
+	Result pastor.Result
+	Err    error
+	// Offered lists the tool names offered on each model request.
+	Offered [][]string
+	// Observations holds the envelope the model received per call ID.
+	Observations map[string]compositionObservation
+}
+
+// compositionRunTurn runs the request on the production agent configuration
+// with a model that issues the call on its first request, whatever it was
+// offered, and answers with answer afterwards.
+func compositionRunTurn(t *testing.T, tools []pastor.Tool, request pastor.Request, call agentharness.Call, answer string) compositionTurn {
+	t.Helper()
+	resolved := compositionResolved(t, true)
+	turn := compositionTurn{Observations: map[string]compositionObservation{}}
+	scripted := pastor.ModelFunc(func(_ context.Context, modelRequest llm.LlmRequest) (llm.LlmResponse, error) {
+		names := []string{}
+		for _, definition := range modelRequest.Tools() {
+			names = append(names, llm.ToolDefinitionName(definition))
+		}
+		turn.Offered = append(turn.Offered, names)
+		for _, m := range modelRequest.Messages() {
+			if m.Role() != "tool" {
+				continue
+			}
+			observation := compositionObservation{Raw: m.Content()}
+			if err := json.Unmarshal([]byte(m.Content()), &observation); err != nil {
+				return llm.LlmResponse{}, err
+			}
+			turn.Observations[m.ToolCallID()] = observation
+		}
+		if len(turn.Offered) == 1 {
+			return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall(call.ID, call.Tool, string(call.Arguments))}, "tool_calls"), nil
+		}
+		return llm.NewLlmResponse(answer, nil, "stop"), nil
+	})
+	history := func(context.Context, pastor.Request) (string, error) { return `{"rows":[]}`, nil }
+	agent, err := pastor.New(newPastorConfig(resolved, agentParts{Model: scripted, Tools: tools, Policy: compositionPolicy(t, resolved.NoReplyMarker), Recent: history}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Result, turn.Err = agent.Run(context.Background(), request)
+	return turn
+}
+
+func TestCompositionRefusesCallsToToolsTheModeDoesNotOffer(t *testing.T) {
+	// The creator holds every capability, so on an ambient turn and in a
+	// whisper each command's own authorization admits these calls; only the
+	// mode's offered inventory stands between the model and the command
+	// gateway.
+	everyCapability := []string{api.DynamicSQL, api.ModerationCommands, api.PermanentBan, api.AdminCommands}
+	marker := compositionResolved(t, true).NoReplyMarker
+	calls := []struct {
+		call    agentharness.Call
+		command string
+	}{
+		{agentharness.Call{ID: "kick", Tool: "saturn_kick", Arguments: json.RawMessage(`{"nick":"mallory"}`)}, "kick mallory"},
+		{agentharness.Call{ID: "prefix", Tool: "saturn_prefix", Arguments: json.RawMessage(`{"prefix":"!"}`)}, "prefix !"},
+		{agentharness.Call{ID: "say", Tool: "saturn_say", Arguments: json.RawMessage(`{"message":"hello room"}`)}, "say hello room"},
+	}
+	for _, mode := range []struct {
+		name    string
+		request pastor.Request
+		answer  string
+		offered bool
+		// refusal is the code the model observes for a call that is not offered.
+		refusal string
+	}{
+		{name: "direct runs the offered commands", request: compositionRequest(t, pastor.Direct, "carol", compositionCreatorTrip, false, "", everyCapability...), answer: "done", offered: true},
+		{name: "ambient", request: compositionRequest(t, pastor.Background, "carol", compositionCreatorTrip, false, "", everyCapability...), answer: marker, refusal: "TOOL_NOT_ALLOWED"},
+		{name: "whisper", request: compositionRequest(t, pastor.Direct, "carol", compositionCreatorTrip, true, "", everyCapability...), answer: "done", refusal: "TOOL_NOT_ALLOWED"},
+		// A review also narrows each command's own authorization to mute.
+		{name: "moderation review", request: compositionRequest(t, pastor.Silent, compositionBotNick, compositionCreatorTrip, false, "mallory", everyCapability...), answer: marker, refusal: "TOOL_NOT_AUTHORIZED"},
+	} {
+		for _, scripted := range calls {
+			t.Run(mode.name+"/"+scripted.call.Tool, func(t *testing.T) {
+				gateway := &compositionGateway{}
+				turn := compositionRunTurn(t, compositionTools(t, true, gateway), mode.request, scripted.call, mode.answer)
+				if turn.Err != nil {
+					t.Fatal(turn.Err)
+				}
+				if len(turn.Offered) == 0 || compositionContains(turn.Offered[0], scripted.call.Tool) != mode.offered {
+					t.Fatalf("first request offered %v, want %s offered=%v", turn.Offered, scripted.call.Tool, mode.offered)
+				}
+				observation, observed := turn.Observations[scripted.call.ID]
+				if mode.offered {
+					if !observed || observation.Status != "success" || !reflect.DeepEqual(gateway.commands(), []string{scripted.command}) {
+						t.Fatalf("offered command observed as %s (found=%v), gateway reached by %v, want %q", observation.Raw, observed, gateway.commands(), scripted.command)
+					}
+					return
+				}
+				if got := gateway.commands(); len(got) != 0 {
+					t.Fatalf("a command the mode does not offer reached the gateway: %v", got)
+				}
+				if !observed || observation.Tool != scripted.call.Tool || observation.Status != "error" || observation.Code != mode.refusal ||
+					observation.EffectState != contract.EffectNotStarted || observation.EffectsCommitted || observation.DeliveryCount != 0 || observation.ActionCount != 0 {
+					t.Fatalf("call to a tool that is not offered observed as %s (found=%v)", observation.Raw, observed)
+				}
+			})
+		}
+	}
+
+	// A review is offered mute, and only for the reviewed author.
+	review := compositionRequest(t, pastor.Silent, compositionBotNick, compositionCreatorTrip, false, "mallory", everyCapability...)
+	t.Run("moderation review/mute of the reviewed author", func(t *testing.T) {
+		gateway := &compositionGateway{}
+		turn := compositionRunTurn(t, compositionTools(t, true, gateway), review, agentharness.Call{ID: "mute", Tool: "saturn_mute", Arguments: json.RawMessage(`{"nick":"mallory"}`)}, marker)
+		if turn.Err != nil {
+			t.Fatal(turn.Err)
+		}
+		if observation := turn.Observations["mute"]; observation.Status != "success" || !reflect.DeepEqual(gateway.commands(), []string{"mute mallory"}) {
+			t.Fatalf("mute of the reviewed author observed as %s, gateway reached by %v", observation.Raw, gateway.commands())
+		}
+	})
+	t.Run("moderation review/mute of another user", func(t *testing.T) {
+		gateway := &compositionGateway{}
+		turn := compositionRunTurn(t, compositionTools(t, true, gateway), review, agentharness.Call{ID: "mute", Tool: "saturn_mute", Arguments: json.RawMessage(`{"nick":"alice"}`)}, marker)
+		if turn.Err != nil {
+			t.Fatal(turn.Err)
+		}
+		if got := gateway.commands(); len(got) != 0 {
+			t.Fatalf("a mute of a user other than the reviewed author reached the gateway: %v", got)
+		}
+		observation, observed := turn.Observations["mute"]
+		if !observed || observation.Status != "error" || observation.Code != "COMMAND_REJECTED" || observation.EffectState != contract.EffectNotStarted || observation.EffectsCommitted || observation.ActionCount != 0 {
+			t.Fatalf("retargeted mute observed as %s (found=%v)", observation.Raw, observed)
+		}
+	})
+}
+
 type compositionModelMessage struct{ Role, Content string }
 
 // compositionModelRequest is one chat-completion request as the provider
@@ -507,6 +668,13 @@ type compositionReply struct {
 func compositionAnswer(text string) compositionReply {
 	content, _ := json.Marshal(text)
 	return compositionReply{status: http.StatusOK, body: `{"choices":[{"index":0,"message":{"role":"assistant","content":` + string(content) + `},"finish_reason":"stop"}]}`}
+}
+
+// compositionToolCall is a chat completion in which the assistant calls one
+// tool with the given JSON arguments.
+func compositionToolCall(id, name, arguments string) compositionReply {
+	call, _ := json.Marshal(map[string]any{"id": id, "type": "function", "function": map[string]string{"name": name, "arguments": arguments}})
+	return compositionReply{status: http.StatusOK, body: `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[` + string(call) + `]},"finish_reason":"tool_calls"}]}`}
 }
 
 // compositionProvider is a loopback OpenAI-compatible endpoint. It records
@@ -648,6 +816,28 @@ func compositionSubmitDirect(t *testing.T, agent *liveAgent, message model.ChatM
 	}
 }
 
+// compositionExpectNothingSent requires that the turns so far left no chat
+// message unread. The caller has already seen the last of them reach the
+// provider. The turns of one room run one at a time in submission order,
+// their deliveries included, so a direct request submitted now is answered
+// only after they finished: its reply, which the provider scripts as reply,
+// must be the next chat message and the only one.
+func compositionExpectNothingSent(t *testing.T, agent *liveAgent, provider *compositionProvider, engine *compositionEngine, reply string) {
+	t.Helper()
+	compositionSubmitDirect(t, agent, model.ChatMessage{Name: "alice", Trip: "UsEr01", Text: ".l are you there?"}, "are you there?")
+	if request := compositionAwaitRequest(t, provider); !strings.Contains(request.system(), `"invocationMode":"DIRECT"`) {
+		t.Fatalf("the provider received another turn before the follow-up request: %q", request.system())
+	}
+	if got, want := compositionAwait(t, engine.sent, "the follow-up reply"), (liveAgentChatMessage{author: "alice", text: "\n" + reply}); got != want {
+		t.Fatalf("the room received %#v before the follow-up reply %#v", got, want)
+	}
+	select {
+	case extra := <-engine.sent:
+		t.Fatalf("the room received a further message %#v", extra)
+	default:
+	}
+}
+
 type compositionMemoryRow struct{ Key, Role, Content string }
 
 func compositionMemory(t *testing.T, database *sqlite.Database) []compositionMemoryRow {
@@ -732,7 +922,10 @@ func TestCompositionLiveAgentAnswersAndRemembersDirectRequests(t *testing.T) {
 
 func TestCompositionLiveAgentReportsProviderFailureWithoutDetails(t *testing.T) {
 	compositionIsolateEnvironment(t)
-	provider := compositionStartProvider(t, compositionReply{status: http.StatusBadRequest, body: `{"error":{"message":"scripted provider rejection"}}`})
+	provider := compositionStartProvider(t,
+		compositionReply{status: http.StatusBadRequest, body: `{"error":{"message":"scripted provider rejection"}}`},
+		compositionAnswer("second answer"),
+	)
 	engine := compositionNewEngine("programming", &model.User{Name: "alice", Trip: "UsEr01"})
 	database := sqlitefixture.Open(t, "composition-failure")
 	agent := compositionLiveAgent(t, compositionAgentConfig(provider), engine, database)
@@ -746,8 +939,18 @@ func TestCompositionLiveAgentReportsProviderFailureWithoutDetails(t *testing.T) 
 	if !strings.HasPrefix(got.text, "failed: ") || strings.Contains(got.text, "scripted provider rejection") {
 		t.Fatalf("failure notice = %q", got.text)
 	}
-	if rows := compositionMemory(t, database); len(rows) != 0 {
-		t.Fatalf("a failed turn was remembered: %+v", rows)
+
+	// The next turn of the room starts only after the failed one finished, so
+	// once its exchange is stored the failed turn has stored whatever it would.
+	compositionSubmitDirect(t, agent, model.ChatMessage{Name: "alice", Trip: "UsEr01", Text: ".l hello again"}, "hello again")
+	compositionAwaitRequest(t, provider)
+	if got, want := compositionAwait(t, engine.sent, "the second reply"), (liveAgentChatMessage{author: "alice", text: "\nsecond answer"}); got != want {
+		t.Fatalf("delivered %#v, want %#v", got, want)
+	}
+	const key = "11:programming|public"
+	rows := compositionAwaitMemory(t, database, 2)
+	if want := []compositionMemoryRow{{key, "user", "hello again"}, {key, "assistant", "second answer"}}; !reflect.DeepEqual(rows, want) {
+		t.Fatalf("agent_memory = %+v\nwant only the answered exchange %+v", rows, want)
 	}
 }
 
@@ -806,7 +1009,7 @@ func TestCompositionLiveAgentSendsZenbotPolicyAndModeToolsToTheModel(t *testing.
 
 	t.Run("ambient", func(t *testing.T) {
 		compositionIsolateEnvironment(t)
-		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply))
+		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply), compositionAnswer("direct answer"))
 		agentConfig := compositionAgentConfig(provider)
 		agentConfig.Ambient, agentConfig.AmbientEveryMessages = true, 1
 		engine := compositionNewEngine(room, alice, mallory)
@@ -821,28 +1024,73 @@ func TestCompositionLiveAgentSendsZenbotPolicyAndModeToolsToTheModel(t *testing.
 		if got, want := compositionSorted(request.Tools), []string{"read_tool_result", "room_users", "user_message_history"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("ambient request offers %v, want %v", got, want)
 		}
+		// The model answered the ambient turn with the configured marker.
+		compositionExpectNothingSent(t, agent, provider, engine, "direct answer")
 	})
 
 	t.Run("moderation", func(t *testing.T) {
 		compositionIsolateEnvironment(t)
-		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply))
+		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply), compositionAnswer("direct answer"))
 		agentConfig := compositionAgentConfig(provider)
 		agentConfig.ModerationEnabled = true
 		engine := compositionNewEngine(room, alice, mallory)
 		agent := compositionLiveAgent(t, agentConfig, engine, &liveAgentRepositoryStub{})
-		claimed, err := agent.Participation.Handle(context.Background(), &message.Context{Engine: engine, Author: mallory, Message: &model.ChatMessage{Name: "mallory", Trip: "MaLTrp", Text: "i will dox everyone here"}})
+		// The reviewed message names two other users; neither becomes the target.
+		const reviewed = "alice, i will dox bob"
+		claimed, err := agent.Participation.Handle(context.Background(), &message.Context{Engine: engine, Author: mallory, Message: &model.ChatMessage{Name: "mallory", Trip: "MaLTrp", Text: reviewed}})
 		if claimed || err != nil {
 			t.Fatalf("moderation review claimed=%v err=%v, want the message passed on", claimed, err)
 		}
 
 		request := compositionAwaitRequest(t, provider)
-		// The review runs as the bot with the reviewed author as its only target.
+		// The review runs as the bot with the resolved author as its only target.
 		reviewer := pastor.Context{Scope: room, Actor: compositionBotNick, Identity: compositionCreatorTrip, Capabilities: []string{api.ModerationCommands}, RestrictedTarget: "mallory"}
 		compositionExpectSystem(t, request, pastor.Silent, reviewer, `"invocationMode":"MODERATION"`, `"moderationTarget":"mallory"`, compositionNoReply)
+		if last := request.Messages[len(request.Messages)-1]; last.Role != "user" || !strings.Contains(last.Content, reviewed) {
+			t.Fatalf("the reviewed message reached the model as %+v", last)
+		}
 		if got, want := request.Tools, []string{"saturn_mute"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("moderation request offers %v, want %v", got, want)
 		}
+		// The model answered the review with the configured marker.
+		compositionExpectNothingSent(t, agent, provider, engine, "direct answer")
 	})
+}
+
+func TestCompositionLiveAgentSendsNothingAfterADeliveredCommandAndTheNoReplyMarker(t *testing.T) {
+	compositionIsolateEnvironment(t)
+	provider := compositionStartProvider(t,
+		compositionToolCall("say-1", "saturn_say", `{"message":"hello room"}`),
+		compositionAnswer(compositionNoReply),
+		compositionAnswer("still here"),
+	)
+	engine := compositionNewEngine("programming", &model.User{Name: "alice", Trip: "UsEr01"})
+	agent := compositionLiveAgent(t, compositionAgentConfig(provider), engine, &liveAgentRepositoryStub{})
+
+	compositionSubmitDirect(t, agent, model.ChatMessage{Name: "alice", Trip: "UsEr01", Text: ".l greet the room"}, "greet the room")
+	if request := compositionAwaitRequest(t, provider); !compositionContains(request.Tools, "saturn_say") {
+		t.Fatalf("direct request does not offer saturn_say: %v", request.Tools)
+	}
+	// The say command itself delivers its text to the room.
+	if got, want := compositionAwait(t, engine.sent, "the command's delivery"), (liveAgentChatMessage{text: "hello room"}); got != want {
+		t.Fatalf("command delivered %#v, want %#v", got, want)
+	}
+	request := compositionAwaitRequest(t, provider)
+	var observation compositionObservation
+	for _, m := range request.Messages {
+		if m.Role == "tool" {
+			observation.Raw = m.Content
+			if err := json.Unmarshal([]byte(m.Content), &observation); err != nil {
+				t.Fatalf("tool message %q: %v", m.Content, err)
+			}
+		}
+	}
+	if observation.Tool != "saturn_say" || observation.Status != "success" || observation.EffectState != contract.EffectCommitted || observation.DeliveryCount != 1 {
+		t.Fatalf("the delivered command was observed as %q", observation.Raw)
+	}
+	// The model then answered with the configured marker: the command's
+	// delivery stands as the turn's only output.
+	compositionExpectNothingSent(t, agent, provider, engine, "still here")
 }
 
 // compositionHistoryRepository serves fixed recent public room messages.
@@ -919,19 +1167,24 @@ func TestCompositionParticipationFollowsResolvedConfig(t *testing.T) {
 		}
 	}
 
+	// composed returns the participation the agent was built with.
+	composed := func(t *testing.T, agent *liveAgent) live.RoomParticipation {
+		t.Helper()
+		participation, ok := agent.Participation.(live.RoomParticipation)
+		if !ok || participation.Pipeline == nil {
+			t.Fatalf("participation = %#v", agent.Participation)
+		}
+		return participation
+	}
+
 	t.Run("neither ambient nor moderation by default", func(t *testing.T) {
 		compositionIsolateEnvironment(t)
 		provider := compositionStartProvider(t, compositionAnswer("direct answer"))
 		engine := compositionNewEngine(room, alice, mallory)
 		agent := compositionLiveAgent(t, compositionAgentConfig(provider), engine, &liveAgentRepositoryStub{})
-		handle(t, agent, engine, chatter)
-		handle(t, agent, engine, abuse)
-		// The turns of one room run one at a time in submission order, so an
-		// ambient or a moderation turn would reach the provider before this
-		// direct one.
-		compositionSubmitDirect(t, agent, model.ChatMessage{Name: "alice", Trip: "UsEr01", Text: ".l hello"}, "hello")
-		if request := compositionAwaitRequest(t, provider); !strings.Contains(request.system(), `"invocationMode":"DIRECT"`) {
-			t.Fatalf("an unconfigured participation mode reached the model: %q", request.system())
+		if participation := composed(t, agent); participation.AmbientEnabled || participation.SemanticCandidate != nil || participation.Pipeline.SemanticModerationReady {
+			t.Fatalf("participation composed ambient=%v semantic candidate=%v moderation ready=%v, want all off",
+				participation.AmbientEnabled, participation.SemanticCandidate != nil, participation.Pipeline.SemanticModerationReady)
 		}
 	})
 
@@ -942,6 +1195,10 @@ func TestCompositionParticipationFollowsResolvedConfig(t *testing.T) {
 		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply))
 		engine := compositionNewEngine(room, alice, mallory)
 		agent := compositionLiveAgent(t, compositionAgentConfig(provider), engine, &liveAgentRepositoryStub{})
+		if participation := composed(t, agent); !participation.AmbientEnabled || participation.AmbientEvery != 1 || participation.SemanticCandidate != nil || participation.Pipeline.SemanticModerationReady {
+			t.Fatalf("participation composed ambient=%v every=%d semantic candidate=%v moderation ready=%v, want ambient on every message and moderation off",
+				participation.AmbientEnabled, participation.AmbientEvery, participation.SemanticCandidate != nil, participation.Pipeline.SemanticModerationReady)
+		}
 		handle(t, agent, engine, chatter)
 		if request := compositionAwaitRequest(t, provider); !strings.Contains(request.system(), `"invocationMode":"AMBIENT"`) {
 			t.Fatalf("ambient turn reached the model as %q", request.system())
@@ -954,6 +1211,10 @@ func TestCompositionParticipationFollowsResolvedConfig(t *testing.T) {
 		provider := compositionStartProvider(t, compositionAnswer(compositionNoReply))
 		engine := compositionNewEngine(room, alice, mallory)
 		agent := compositionLiveAgent(t, compositionAgentConfig(provider), engine, &liveAgentRepositoryStub{})
+		if participation := composed(t, agent); participation.AmbientEnabled || participation.SemanticCandidate == nil || !participation.Pipeline.SemanticModerationReady {
+			t.Fatalf("participation composed ambient=%v semantic candidate=%v moderation ready=%v, want moderation on and ambient off",
+				participation.AmbientEnabled, participation.SemanticCandidate != nil, participation.Pipeline.SemanticModerationReady)
+		}
 		handle(t, agent, engine, chatter)
 		handle(t, agent, engine, abuse)
 		if request := compositionAwaitRequest(t, provider); !strings.Contains(request.system(), `"invocationMode":"MODERATION"`) || !strings.Contains(request.system(), `"moderationTarget":"mallory"`) {

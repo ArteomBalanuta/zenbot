@@ -544,7 +544,11 @@ func TestNewLiveAgentDeliversRepliesAndFailureNoticesThroughTheEngine(t *testing
 		{name: "failure notice", status: http.StatusBadRequest, body: `{"error":{"message":"scripted provider rejection"}}`, want: delivery.FailureReply(errors.New("provider"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// credentialed reports, per request, an Authorization header; its
+			// value is not kept.
+			credentialed := make(chan bool, 4)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				credentialed <- r.Header.Get("Authorization") != ""
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
@@ -573,6 +577,9 @@ func TestNewLiveAgentDeliversRepliesAndFailureNoticesThroughTheEngine(t *testing
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("composed runtime delivered nothing through the engine")
+			}
+			if compositionAwait(t, credentialed, "the provider request") {
+				t.Fatal("a provider credential from the process environment reached the loopback endpoint")
 			}
 			select {
 			case extra := <-engine.sent:
