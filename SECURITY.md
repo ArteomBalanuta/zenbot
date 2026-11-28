@@ -41,6 +41,16 @@ TTL is not a global deletion policy for messages, mail, notes, audits, or backup
 Set an operational retention policy suitable for your room; do not assume all
 stored data automatically expires.
 
+Agent memory for a public room is shared by every caller in that room; a whisper
+has its own memory, keyed by the whisperer's identity. What the agent replied to
+one caller, and any summary of it, is context for later public turns by anyone.
+The agent therefore keeps no record of tool arguments or tool results in memory
+(the agent library's execution history is switched off), apart from the two
+unprivileged evidence tools, room users and public message history. An answer
+that quotes privileged data, such as rows from an administrator's SQL query, is
+still stored as an answer. Do not ask the agent for sensitive data in a public
+room.
+
 Profiling is disabled by default. When enabled, pprof endpoints expose sensitive
 runtime information without application authentication. Keep them on loopback or
 behind an authenticated access boundary. The default Make mapping binds the host

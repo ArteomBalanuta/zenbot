@@ -32,6 +32,17 @@ JSON summary of the turn, which the Python side grades. The model is a
 scripted loopback provider offline and the configured provider in provider
 mode.
 
+Three summary fields have a precise meaning on Pastor. `finalizer_ok` is true
+when the turn returned no error; Pastor reports a rejected final answer as the
+turn's error, so there is no separate finalizer verdict. `final_text` is the
+text selected for the chat reply and is empty whenever `should_reply` is false,
+including a turn where a tool already delivered output and the model then
+declined to reply. Each `rounds[].calls[].id` is the ID under which the call's
+result is reported: Pastor renames a blank ID, or one reused across rounds,
+before execution, and the bridge reads the effective ID from the next request.
+A call Pastor refused before execution keeps the provider's ID and has no
+result.
+
 Tool schemas, call validation, batching, budgets, and output checks are the
 real ones. Room snapshots, command outcomes, and action effects are fixtures.
 No actual users are kicked. This mode does not test WebSocket delivery,
