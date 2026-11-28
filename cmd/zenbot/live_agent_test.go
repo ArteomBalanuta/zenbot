@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ArteomBalanuta/pastor"
+	"github.com/ArteomBalanuta/pastor/llm"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	"zenbot/internal/agent/delivery"
@@ -34,6 +36,64 @@ func TestLifecyclePolicyUsesSaturnReconnectAndHealthSettings(t *testing.T) {
 	disabled := lifecyclePolicy(&config.Config{AutoReconnect: false, ConnectionHeartbitIntervalMinutes: 5})
 	if !disabled.DisableHealthChecks || disabled.MaxRetries != 1 {
 		t.Fatalf("disabled policy=%+v", disabled)
+	}
+}
+
+func TestDirectAgentInvokerDisabledDoesNotBlockStartup(t *testing.T) {
+	compositionIsolateEnvironment(t)
+	agent, err := newLiveAgent(&config.Config{}, liveAgentTestEngine{}, nil, nil)
+	if err != nil {
+		t.Fatalf("disabled configuration must not block startup: %v", err)
+	}
+	if agent.DirectSubmitter != nil || agent.Service != nil {
+		t.Fatalf("disabled configuration unexpectedly constructed a direct submitter: %#v", agent)
+	}
+	if _, ok := agent.Participation.(message.PassParticipation); !ok {
+		t.Fatalf("disabled participation = %T, want pass-through", agent.Participation)
+	}
+	if claimed, err := agent.Participation.Handle(context.Background(), &message.Context{}); claimed || err != nil {
+		t.Fatalf("disabled participation claimed=%v err=%v", claimed, err)
+	}
+	agent.Close()
+	agent.Close()
+	var absent *liveAgent
+	absent.Close()
+}
+
+func TestOutputFinalizerUsesResolvedMarkerAndBound(t *testing.T) {
+	agentConfig := config.AgentConfig{Enabled: true, Endpoint: "http://127.0.0.1:1", Model: "test", CreatorTrip: "creator", NoReplyMarker: "marker", MaxOutputChars: 17}
+	resolved, err := agentConfig.Resolve(config.ValueReader{Environment: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := ""
+	agent, err := pastor.New(newPastorConfig(resolved, agentParts{Model: pastor.ModelFunc(func(context.Context, llm.LlmRequest) (llm.LlmResponse, error) {
+		return llm.NewLlmResponse(answer, nil, "stop"), nil
+	})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller, err := api.NewContext("room", "caller", "", "", false, []string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(id string, mode pastor.Mode, text string) pastor.Result {
+		t.Helper()
+		answer = text
+		result, err := agent.Run(context.Background(), pastor.Request{ID: id, Context: caller, Prompt: "hello", Mode: mode})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		return result
+	}
+	if silent := run("resolved-marker", pastor.Background, "marker"); silent.ShouldReply {
+		t.Fatalf("the resolved marker did not silence the turn: %#v", silent)
+	}
+	if spoken := run("other-marker", pastor.Background, "NO_REPLY"); !spoken.ShouldReply || spoken.Text != "NO_REPLY" {
+		t.Fatalf("a marker other than the resolved one silenced the turn: %#v", spoken)
+	}
+	if bounded := run("bound", pastor.Direct, strings.Repeat("a", 40)); !bounded.ShouldReply || bounded.Text != strings.Repeat("a", 17) {
+		t.Fatalf("answer was not bounded to the resolved 17 characters: %q", bounded.Text)
 	}
 }
 
@@ -107,6 +167,7 @@ func TestAgentCommandEngineResolverBindsCredentialedSnapshotCapability(t *testin
 }
 
 func TestNewLiveAgentSharesRuntimeWithDirectSubmitter(t *testing.T) {
+	compositionIsolateEnvironment(t)
 	repository := &liveAgentRepositoryStub{}
 	enabled, err := newLiveAgent(&config.Config{Agent: config.AgentConfig{Enabled: true, Endpoint: "http://localhost:1", Model: "test", CreatorTrip: "creator"}}, liveAgentTestEngine{}, repository, roomDirectoryForMainTest{})
 	if err != nil {
@@ -173,6 +234,7 @@ func (e *liveAgentRegistrationEngine) hasAlias(alias string) bool {
 }
 
 func TestNewLiveAgentWiresAmbientParticipationFromResolvedConfig(t *testing.T) {
+	compositionIsolateEnvironment(t)
 	repository := &liveAgentRepositoryStub{}
 	agent, err := newLiveAgent(&config.Config{Agent: config.AgentConfig{Enabled: true, Endpoint: "http://localhost:1", Model: "test", CreatorTrip: "creator", Ambient: true}}, liveAgentTestEngine{}, repository, roomDirectoryForMainTest{})
 	if err != nil {
@@ -195,6 +257,7 @@ func TestNewLiveAgentWiresAmbientParticipationFromResolvedConfig(t *testing.T) {
 }
 
 func TestNewLiveAgentWiresSemanticModerationOnlyWhenConfigured(t *testing.T) {
+	compositionIsolateEnvironment(t)
 	repository := &liveAgentRepositoryStub{}
 	agentConfig := config.AgentConfig{
 		Enabled: true, Endpoint: "http://localhost:1", Model: "test", CreatorTrip: "creator", ModerationEnabled: true,
@@ -253,10 +316,149 @@ func (mainTestGateway) Execute(context.Context, api.Context, string, string) (co
 	return commandgateway.Execution{}, nil
 }
 
+func TestNewAgentToolLoopRegistersEveryAgentCommandWithContextualVisibility(t *testing.T) {
+	resolved := compositionResolved(t, false)
+	tools, err := newAgentTools(resolved, liveAgentRepositoryStub{}, roomDirectoryForMainTest{}, mainTestGateway{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, candidate := range tools {
+		registered[candidate.Name()] = true
+	}
+	for _, definition := range commandcatalog.AgentEntries() {
+		if !registered["saturn_"+definition.Canonical] {
+			t.Fatalf("missing agent command tool for %q", definition.Canonical)
+		}
+	}
+	if registered["run_command"] {
+		t.Fatal("production inventory exposes both concrete command tools and run_command")
+	}
+	// offered returns what the production agent configuration offers the
+	// caller on a direct request.
+	offered := func(caller api.Context) map[string]bool {
+		t.Helper()
+		var names map[string]bool
+		recorder := pastor.ModelFunc(func(_ context.Context, request llm.LlmRequest) (llm.LlmResponse, error) {
+			names = definitionNames(request.Tools())
+			return llm.NewLlmResponse("ok", nil, "stop"), nil
+		})
+		agent, err := pastor.New(newPastorConfig(resolved, agentParts{Model: recorder, Tools: tools, Policy: compositionPolicy(t, resolved.NoReplyMarker)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.Run(context.Background(), pastor.Request{ID: "visibility-" + caller.Actor, Context: caller, Prompt: "hello", Mode: pastor.Direct}); err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	public, err := api.NewContext("room", "caller", "", "", false, []string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := offered(public); names["saturn_prefix"] || names["saturn_ban"] || !names["saturn_help"] {
+		t.Fatalf("public caller command inventory = %v", names)
+	}
+	creator, err := api.NewContextWithCapabilities("room", "creator", resolved.CreatorTrip, "", false, []string{}, []api.Capability{api.ModerationCommands, api.PermanentBan, api.AdminCommands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := offered(creator); !names["saturn_prefix"] || !names["saturn_ban"] || names["run_command"] {
+		t.Fatalf("creator command inventory = %v", names)
+	}
+	owners := map[string][]string{}
+	for _, candidate := range tools {
+		descriptor, err := candidate.Descriptor(creator)
+		if err != nil {
+			t.Fatalf("%s: %v", candidate.Name(), err)
+		}
+		owners[descriptor.PrimaryIntent()] = append(owners[descriptor.PrimaryIntent()], descriptor.Name())
+	}
+	for intent, want := range map[string]string{
+		"current_room_presence":     "room_users",
+		"remote_room_presence":      "saturn_list",
+		"named_user_public_history": "user_message_history",
+		"trip_nicknames":            "saturn_nicks",
+	} {
+		if got := owners[intent]; len(got) != 1 || got[0] != want {
+			t.Fatalf("primary intent %q owners=%v, want [%s]", intent, got, want)
+		}
+	}
+}
+
+func definitionNames(definitions []any) map[string]bool {
+	names := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		names[llm.ToolDefinitionName(definition)] = true
+	}
+	return names
+}
+
 type roomDirectoryForMainTest struct{}
+
+// plannerProbeClient answers every request with "hello". It counts the
+// requests that offer a planning, search or delegation tool, the requests
+// that offer a completion gate, and the plain execution requests.
+type plannerProbeClient struct {
+	plannerCalls   int
+	executionCalls int
+	gateCalls      int
+}
+
+func (c *plannerProbeClient) Complete(_ context.Context, request llm.LlmRequest) (llm.LlmResponse, error) {
+	planning := false
+	for _, name := range []string{"submit_task_plan", "update_plan", "list_task_events", "recall_event", "search_capabilities", "delegate", "delegate_action"} {
+		planning = planning || mainRequestHasTool(request, name)
+	}
+	switch {
+	case planning:
+		c.plannerCalls++
+	case mainRequestHasTool(request, "submit_completion_assessment"):
+		c.gateCalls++
+	default:
+		c.executionCalls++
+	}
+	return llm.NewLlmResponse("hello", nil, "stop"), nil
+}
+
+func mainRequestHasTool(request llm.LlmRequest, want string) bool {
+	for _, definition := range request.Tools() {
+		if llm.ToolDefinitionName(definition) == want {
+			return true
+		}
+	}
+	return false
+}
 
 func (roomDirectoryForMainTest) FindRoomUsers(string) (tool.RoomUserSnapshot, bool) {
 	return tool.RoomUserSnapshot{}, false
+}
+
+func TestProductionToolLoopStartsWithExecutionInsteadOfSemanticPlanning(t *testing.T) {
+	const objective = "say hello"
+	resolved := compositionResolved(t, true)
+	client := &plannerProbeClient{}
+	agent, err := pastor.New(newPastorConfig(resolved, agentParts{
+		Model: client, Tools: compositionTools(t, true, mainTestGateway{}), Policy: compositionPolicy(t, resolved.NoReplyMarker),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The creator is offered the widest inventory the composition has.
+	creator, err := api.NewContextWithCapabilities("room", "caller", resolved.CreatorTrip, "", false, []string{}, []api.Capability{api.DynamicSQL, api.ModerationCommands, api.PermanentBan, api.AdminCommands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := agent.Run(context.Background(), pastor.Request{ID: "planner-probe", Context: creator, Prompt: objective, Mode: pastor.Direct})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "hello" {
+		t.Fatalf("response=%q", result.Text)
+	}
+	if client.plannerCalls != 0 || client.executionCalls != 1 || client.gateCalls != 0 {
+		t.Fatalf("provider calls: planner=%d execution=%d gate=%d", client.plannerCalls, client.executionCalls, client.gateCalls)
+	}
 }
 
 func TestNewAgentToolsReturnsProductionInventoryInOrder(t *testing.T) {
@@ -342,14 +544,20 @@ func TestNewLiveAgentDeliversRepliesAndFailureNoticesThroughTheEngine(t *testing
 		{name: "failure notice", status: http.StatusBadRequest, body: `{"error":{"message":"scripted provider rejection"}}`, want: delivery.FailureReply(errors.New("provider"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// credentialed reports, per request, an Authorization header; its
+			// value is not kept.
+			credentialed := make(chan bool, 4)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				credentialed <- r.Header.Get("Authorization") != ""
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer provider.Close()
-			// The process environment overrides configured values, so pin the
+			// The process environment overrides configured values, so hide
+			// every agent variable of the developer's shell and pin the
 			// provider settings to the loopback server.
+			compositionIsolateEnvironment(t)
 			t.Setenv("enabled", "true")
 			t.Setenv("endpoint", provider.URL)
 			t.Setenv("model", "scripted")
@@ -369,6 +577,9 @@ func TestNewLiveAgentDeliversRepliesAndFailureNoticesThroughTheEngine(t *testing
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("composed runtime delivered nothing through the engine")
+			}
+			if compositionAwait(t, credentialed, "the provider request") {
+				t.Fatal("a provider credential from the process environment reached the loopback endpoint")
 			}
 			select {
 			case extra := <-engine.sent:
