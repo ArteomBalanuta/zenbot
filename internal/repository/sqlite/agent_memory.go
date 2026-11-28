@@ -9,11 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	pastorrepository "github.com/ArteomBalanuta/pastor/storage/repository"
+
 	"zenbot/internal/repository"
 )
 
-const loadAgentMemorySQL = `SELECT id, role, content, created_on FROM (
-  SELECT id, role, content, created_on FROM agent_memory
+const loadAgentMemorySQL = `SELECT id, role, content, created_on, expires_on FROM (
+  SELECT id, role, content, created_on, expires_on FROM agent_memory
   WHERE identity_key = ?1 AND expires_on > ?2 AND role IN ('user', 'assistant')
   ORDER BY created_on DESC, id DESC LIMIT ?3
 ) recent ORDER BY created_on ASC, id ASC`
@@ -48,7 +50,7 @@ func (d *Database) LoadAgentMemory(ctx context.Context, key string, nowMillis in
 	out := []repository.AgentMemoryMessage{}
 	for rows.Next() {
 		var message repository.AgentMemoryMessage
-		if err := rows.Scan(&message.ID, &message.Role, &message.Content, &message.CreatedOnMillis); err != nil {
+		if err := rows.Scan(&message.ID, &message.Role, &message.Content, &message.CreatedOnMillis, &message.ExpiresOnMillis); err != nil {
 			return nil, fmt.Errorf("load agent memory: %w", err)
 		}
 		if message.Role != "user" && message.Role != "assistant" || strings.TrimSpace(message.Content) == "" {
@@ -73,12 +75,28 @@ func (d *Database) LoadAgentMemorySummary(ctx context.Context, key string, nowMi
 		return nil, fmt.Errorf("load agent memory summary: %w", err)
 	}
 	row := repository.AgentMemorySummary{IdentityKey: key}
-	err := d.DB.QueryRowContext(ctx, `SELECT content, covered_through_id, fingerprint, created_on, expires_on FROM agent_memory_summary WHERE identity_key = ?1 AND expires_on > ?2`, key, nowMillis).Scan(&row.Content, &row.CoveredThroughID, &row.Fingerprint, &row.CreatedOnMillis, &row.ExpiresOnMillis)
+	var coverage string
+	err := d.DB.QueryRowContext(ctx, `SELECT content, covered_through_id, fingerprint, created_on, expires_on, coverage_version, covered_message_ids FROM agent_memory_summary WHERE identity_key = ?1 AND expires_on > ?2`, key, nowMillis).Scan(&row.Content, &row.CoveredThroughID, &row.Fingerprint, &row.CreatedOnMillis, &row.ExpiresOnMillis, &row.CoverageVersion, &coverage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load agent memory summary: %w", err)
+	}
+	// Coverage is a JSON array of message IDs. Anything else, JSON null
+	// included, is corruption rather than an empty set: guessing would either
+	// hide raw messages or inject summarized ones twice.
+	if err := json.Unmarshal([]byte(coverage), &row.CoveredMessageIDs); err != nil {
+		return nil, fmt.Errorf("load agent memory summary: invalid stored summary: %w", err)
+	}
+	if row.CoveredMessageIDs == nil {
+		return nil, fmt.Errorf("load agent memory summary: invalid stored summary: coverage is not an array")
+	}
+	if err := row.ValidateCoverage(); err != nil {
+		return nil, fmt.Errorf("load agent memory summary: invalid stored summary: %w", err)
+	}
+	if len(row.CoveredMessageIDs) == 0 {
+		row.CoveredMessageIDs = nil
 	}
 	if strings.TrimSpace(row.Content) == "" || row.CoveredThroughID < 1 || strings.TrimSpace(row.Fingerprint) == "" || row.ExpiresOnMillis <= row.CreatedOnMillis {
 		return nil, fmt.Errorf("load agent memory summary: invalid stored summary")
@@ -93,18 +111,54 @@ func (d *Database) UpsertAgentMemorySummary(ctx context.Context, summary reposit
 	if strings.TrimSpace(summary.IdentityKey) == "" || strings.TrimSpace(summary.Content) == "" || summary.CoveredThroughID < 1 || strings.TrimSpace(summary.Fingerprint) == "" || summary.ExpiresOnMillis <= summary.CreatedOnMillis {
 		return fmt.Errorf("upsert agent memory summary: invalid summary")
 	}
+	if err := summary.ValidateCoverage(); err != nil {
+		return fmt.Errorf("upsert agent memory summary: invalid summary: %w", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("upsert agent memory summary: %w", err)
+	}
+	requested, err := json.Marshal(append([]int64{}, summary.CoveredMessageIDs...))
+	if err != nil {
+		return fmt.Errorf("upsert agent memory summary coverage: %w", err)
 	}
 	tx, err := d.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("upsert agent memory summary: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM agent_memory_summary WHERE identity_key = ?1`, summary.IdentityKey); err != nil {
-		return fmt.Errorf("upsert agent memory summary delete: %w", err)
+	// Coverage follows physical retention: IDs of this identity's messages
+	// that were already deleted are dropped, so the stored set stays bounded.
+	// Message IDs are never reused, and an expired row that is still present
+	// keeps its coverage.
+	rows, err := tx.QueryContext(ctx, `SELECT covered.value FROM json_each(?2) AS covered
+WHERE EXISTS (SELECT 1 FROM agent_memory m WHERE m.identity_key = ?1 AND m.id = covered.value)
+ORDER BY covered.value`, summary.IdentityKey, string(requested))
+	if err != nil {
+		return fmt.Errorf("upsert agent memory summary coverage: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO agent_memory_summary(identity_key, content, covered_through_id, fingerprint, created_on, expires_on) VALUES (?1,?2,?3,?4,?5,?6)`, summary.IdentityKey, summary.Content, summary.CoveredThroughID, summary.Fingerprint, summary.CreatedOnMillis, summary.ExpiresOnMillis); err != nil {
+	retained := []int64{}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("upsert agent memory summary coverage: %w", err)
+		}
+		retained = append(retained, id)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("upsert agent memory summary coverage: %w", err)
+	}
+	coverage, err := json.Marshal(retained)
+	if err != nil {
+		return fmt.Errorf("upsert agent memory summary coverage: %w", err)
+	}
+	// One statement replaces content and coverage together. The expiry never
+	// shrinks, so a summary renewed by a concurrent append keeps its lifetime.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO agent_memory_summary(identity_key, content, covered_through_id, fingerprint, created_on, expires_on, coverage_version, covered_message_ids)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+ON CONFLICT(identity_key) DO UPDATE SET content=excluded.content, covered_through_id=excluded.covered_through_id,
+fingerprint=excluded.fingerprint, created_on=excluded.created_on, expires_on=MAX(agent_memory_summary.expires_on, excluded.expires_on),
+coverage_version=excluded.coverage_version, covered_message_ids=excluded.covered_message_ids`, summary.IdentityKey, summary.Content, summary.CoveredThroughID, summary.Fingerprint, summary.CreatedOnMillis, summary.ExpiresOnMillis, summary.CoverageVersion, string(coverage)); err != nil {
 		return fmt.Errorf("upsert agent memory summary insert: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -188,6 +242,11 @@ func (d *Database) AppendAgentTurn(ctx context.Context, record repository.AgentT
 			return fmt.Errorf("append agent turn %s: %w", message.role, err)
 		}
 	}
+	if record.RenewRows > 0 {
+		if err = renewAgentConversation(ctx, tx, record); err != nil {
+			return err
+		}
+	}
 	for _, evidence := range record.Evidence {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_tool_memory(identity_key, tool_name, content, created_on, expires_on) VALUES (?1,?2,?3,?4,?5)`, record.IdentityKey, evidence.ToolName, evidence.Content, record.CreatedOnMillis, record.ExpiresOnMillis); err != nil {
 			return fmt.Errorf("append agent turn evidence: %w", err)
@@ -195,6 +254,28 @@ func (d *Database) AppendAgentTurn(ctx context.Context, record repository.AgentT
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("append agent turn commit: %w", err)
+	}
+	return nil
+}
+
+// renewAgentConversation applies the sliding conversation lifetime inside the
+// append transaction. The identity's unexpired summary and its unsummarized
+// messages among the newest RenewRows unexpired messages are extended to the
+// new exchange's expiry, so the memory the model sees expires together after
+// inactivity. Summarized messages keep their expiry because their content
+// lives in the summary. Expiries never shrink.
+func renewAgentConversation(ctx context.Context, tx *sql.Tx, record repository.AgentTurnRecord) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_memory_summary SET expires_on = ?2
+WHERE identity_key = ?1 AND expires_on > ?3 AND expires_on < ?2`, record.IdentityKey, record.ExpiresOnMillis, record.CreatedOnMillis); err != nil {
+		return fmt.Errorf("append agent turn summary renewal: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_memory SET expires_on = ?2
+WHERE id IN (SELECT id FROM agent_memory WHERE identity_key = ?1 AND expires_on > ?3
+  ORDER BY created_on DESC, id DESC LIMIT ?4)
+AND expires_on < ?2
+AND NOT EXISTS (SELECT 1 FROM agent_memory_summary s, json_each(s.covered_message_ids) AS covered
+  WHERE s.identity_key = ?1 AND s.expires_on > ?3 AND covered.value = agent_memory.id)`, record.IdentityKey, record.ExpiresOnMillis, record.CreatedOnMillis, record.RenewRows); err != nil {
+		return fmt.Errorf("append agent turn memory renewal: %w", err)
 	}
 	return nil
 }
@@ -267,6 +348,10 @@ func (d *Database) AppendAgentToolEvidence(ctx context.Context, key, toolName, c
 	return nil
 }
 
+// AgentMemoryRepository is Zenbot's extension of the Pastor contract; the other
+// assertions name the Pastor persistent-memory interfaces directly.
 var _ repository.AgentMemoryRepository = (*Database)(nil)
-var _ repository.AgentToolEvidenceRepository = (*Database)(nil)
-var _ repository.AgentTurnRepository = (*Database)(nil)
+var _ pastorrepository.AgentMemoryRepository = (*Database)(nil)
+var _ pastorrepository.AgentToolEvidenceRepository = (*Database)(nil)
+var _ pastorrepository.AgentTurnRepository = (*Database)(nil)
+var _ pastorrepository.AgentMemorySummaryRepository = (*Database)(nil)
