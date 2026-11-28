@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ type inventoryTool struct {
 	descriptorErr error
 	primaryIntent string
 	internalOnly  bool
+	// executed counts Execute calls when non-nil.
+	executed *atomic.Int32
 }
 
 func (t inventoryTool) Name() string { return t.name }
@@ -52,6 +55,9 @@ func (t inventoryTool) Descriptor(pastor.Context) (contract.Descriptor, error) {
 }
 
 func (t inventoryTool) Execute(context.Context, pastor.Context, json.RawMessage) (contract.Result, error) {
+	if t.executed != nil {
+		t.executed.Add(1)
+	}
 	return contract.SuccessResult("call", t.name, map[string]any{}), nil
 }
 
@@ -67,6 +73,9 @@ func inventoryCaller(t *testing.T, capabilities ...api.Capability) pastor.Contex
 	return caller
 }
 
+// inventoryOffered returns the first model request's tool inventory. Pastor
+// adds its own read_tool_result helper to every request inventory, also when
+// no read tool is offered, so the result always contains it.
 func inventoryOffered(t *testing.T, tools []pastor.Tool, caller pastor.Context) []string {
 	t.Helper()
 	outcome := agentharness.Run(context.Background(), agentharness.Script{
@@ -80,6 +89,18 @@ func inventoryOffered(t *testing.T, tools []pastor.Tool, caller pastor.Context) 
 		t.Fatal("model was never called")
 	}
 	return outcome.Offered[0]
+}
+
+// zenbotOffered drops Pastor's read_tool_result helper, leaving only the
+// tools the test composed, in the order the model was offered them.
+func zenbotOffered(names []string) []string {
+	out := []string{}
+	for _, name := range names {
+		if name != "read_tool_result" {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func inventorySet(names []string) map[string]bool {
@@ -102,6 +123,11 @@ func TestInventoryIsDeterministicAndCapabilityFiltered(t *testing.T) {
 		if got := inventoryOffered(t, tools, caller); !reflect.DeepEqual(got, first) {
 			t.Fatalf("run %d offered %v, first run offered %v", run, got, first)
 		}
+	}
+	// Pins the sorted order: removing the inventory sort (the composition
+	// order is zeta, admin_only, alpha) offers zeta before alpha and fails.
+	if got, want := zenbotOffered(first), []string{"alpha", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("offered zenbot tools = %v, want %v", got, want)
 	}
 	offered := inventorySet(first)
 	if offered["admin_only"] || !offered["alpha"] || !offered["zeta"] {
@@ -129,8 +155,12 @@ func TestInventoryDatabaseToolsRequireDynamicSQL(t *testing.T) {
 	}
 }
 
-func TestInventoryDescriptorFailureFailsTurnAndHidesTool(t *testing.T) {
-	want := errors.New("invalid descriptor")
+// A failing Descriptor is a composition failure: pastor.New returns the
+// descriptor error wrapped with %w before any model request is built. The test
+// fails if the error is swallowed (agent builds), loses its %w chain, or the
+// broken tool reaches a model request.
+func TestInventoryDescriptorFailureFailsComposition(t *testing.T) {
+	want := errors.New("descriptor sentinel")
 	outcome := agentharness.Run(context.Background(), agentharness.Script{
 		Tools: []pastor.Tool{
 			inventoryTool{name: "healthy"},
@@ -138,16 +168,11 @@ func TestInventoryDescriptorFailureFailsTurnAndHidesTool(t *testing.T) {
 		},
 		Request: pastor.Request{ID: "descriptor", Context: inventoryCaller(t)},
 	})
-	if outcome.Err == nil {
-		t.Fatal("turn with a failing descriptor succeeded")
+	if !errors.Is(outcome.Err, want) {
+		t.Fatalf("error = %v, want it to wrap %v", outcome.Err, want)
 	}
-	if !errors.Is(outcome.Err, want) && !strings.Contains(outcome.Err.Error(), want.Error()) {
-		t.Fatalf("error does not report the descriptor failure: %v", outcome.Err)
-	}
-	for _, offered := range outcome.Offered {
-		if inventorySet(offered)["broken"] {
-			t.Fatalf("broken tool was offered: %v", offered)
-		}
+	if len(outcome.Requests) != 0 || len(outcome.Offered) != 0 {
+		t.Fatalf("model saw requests=%d offered=%v after composition failed", len(outcome.Requests), outcome.Offered)
 	}
 }
 
@@ -180,6 +205,34 @@ func TestInventoryOmitsInternalFallbackTools(t *testing.T) {
 	set := inventorySet(offered)
 	if !set["authoritative"] || set["legacy_fallback"] {
 		t.Fatalf("offered=%v", offered)
+	}
+}
+
+// A model call to an internal-fallback tool is refused and the tool never
+// runs. The test fails if the fallback becomes model-callable: Execute would
+// count 1 and the observation would no longer be a not-started error.
+func TestInventoryInternalFallbackToolIsNotCallable(t *testing.T) {
+	var executed atomic.Int32
+	outcome := agentharness.Run(context.Background(), agentharness.Script{
+		Tools: []pastor.Tool{
+			inventoryTool{name: "authoritative", primaryIntent: "room_presence"},
+			inventoryTool{name: "legacy_fallback", primaryIntent: "room_presence", internalOnly: true, executed: &executed},
+		},
+		Request: pastor.Request{ID: "fallback", Context: inventoryCaller(t)},
+		Rounds:  [][]agentharness.Call{{{ID: "fb", Tool: "legacy_fallback"}}},
+	})
+	if outcome.Err != nil {
+		t.Fatalf("turn failed: %v", outcome.Err)
+	}
+	observation, ok := outcome.Observation("fb")
+	if !ok {
+		t.Fatalf("no observation for the fallback call: %+v", outcome.Observations)
+	}
+	if observation.Status != "error" || observation.Code != "TOOL_NOT_ALLOWED" || observation.EffectState != contract.EffectNotStarted {
+		t.Fatalf("fallback call observation = %+v", observation)
+	}
+	if got := executed.Load(); got != 0 {
+		t.Fatalf("internal fallback tool executed %d times", got)
 	}
 }
 
