@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
-	"zenbot/internal/agent/tool/contract"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/common"
 )
@@ -55,7 +55,7 @@ func (t SaturnCommand) Descriptor(api.Context) (contract.Descriptor, error) {
 		resultSchema = lifecycleCommandResultSchemaJSON
 	}
 	result := commandResultSchema(resultSchema)
-	resultMode := contract.RoomDelivery
+	resultMode := contract.DeliveredOutput
 	writes := []string{"commands", "room_delivery"}
 	if definition.Agent.AllowsSilentAction {
 		resultMode = contract.ModelData

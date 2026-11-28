@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/common"
 	"zenbot/internal/listener/snapshot"

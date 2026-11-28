@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	"zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/repository"
 	"zenbot/internal/service"

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/core"
 	"zenbot/internal/model"
@@ -91,7 +91,7 @@ func TestFinalIntegrationShadowContainsNativeBatchReceipts(t *testing.T) {
 				t.Fatalf("result=%+v err=%v persisted=%v kicks=%v", result, err, repo.persisted, wire.kicks)
 			}
 			if tc.code == "" {
-				if !result.VerifiedRoomDelivery() || len(wire.chats) != 1 || !strings.Contains(result.Content, "2") || !strings.Contains(result.Content, "record") || !strings.Contains(result.Content, "unconfirmed") {
+				if !result.VerifiedDelivery() || len(wire.chats) != 1 || !strings.Contains(result.Content, "2") || !strings.Contains(result.Content, "record") || !strings.Contains(result.Content, "unconfirmed") {
 					t.Errorf("untruthful/missing batch acknowledgement: %+v chats=%v", result, wire.chats)
 				}
 			} else if tc.code == "ACTION_OUTCOME_UNKNOWN" {

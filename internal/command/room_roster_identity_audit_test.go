@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"zenbot/internal/agent/tool/contract"
+	"github.com/ArteomBalanuta/pastor/contract"
 )
 
 func TestRoomRosterIdentityAuditPreservesExactNicknamesThroughGatewayAndTool(t *testing.T) {
@@ -29,7 +29,7 @@ func TestRoomRosterIdentityAuditPreservesExactNicknamesThroughGatewayAndTool(t *
 
 			var raw []byte
 			if test.failed {
-				if !result.IsError || result.ErrorCode != "ACTION_OUTCOME_UNKNOWN" || result.EffectState != contract.EffectUnknown || result.EffectsCommitted || result.ActionCount != 0 || result.DeliveryCount != 0 || result.VerifiedRoomDelivery() {
+				if !result.IsError || result.ErrorCode != "ACTION_OUTCOME_UNKNOWN" || result.EffectState != contract.EffectUnknown || result.EffectsCommitted || result.ActionCount != 0 || result.DeliveryCount != 0 || result.VerifiedDelivery() {
 					t.Fatalf("failed delivery receipts=%+v", result)
 				}
 				if !strings.Contains(result.Content, "do not repeat it") || strings.Contains(string(result.Envelope()), "private transport diagnostic") {
@@ -37,7 +37,7 @@ func TestRoomRosterIdentityAuditPreservesExactNicknamesThroughGatewayAndTool(t *
 				}
 				raw = result.ObservedData
 			} else {
-				if result.IsError || !result.EffectsCommitted || result.EffectState != contract.EffectCommitted || result.ActionCount != 1 || result.DeliveryCount != 1 || !result.VerifiedRoomDelivery() {
+				if result.IsError || !result.EffectsCommitted || result.EffectState != contract.EffectCommitted || result.ActionCount != 1 || result.DeliveryCount != 1 || !result.VerifiedDelivery() {
 					t.Fatalf("successful delivery receipts=%+v", result)
 				}
 				raw = []byte(result.Content)

@@ -2,19 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor"
 	"zenbot/internal/agent/api"
-	"zenbot/internal/agent/assemble"
 	"zenbot/internal/agent/commandgateway"
+	"zenbot/internal/agent/delivery"
 	"zenbot/internal/agent/live"
-	"zenbot/internal/agent/llm"
 	"zenbot/internal/agent/participation"
-	"zenbot/internal/agent/prompt"
-	"zenbot/internal/agent/runtime"
 	"zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	"zenbot/internal/command"
 	commandcatalog "zenbot/internal/command/catalog"
 	"zenbot/internal/common"
@@ -33,27 +34,6 @@ func TestLifecyclePolicyUsesSaturnReconnectAndHealthSettings(t *testing.T) {
 	disabled := lifecyclePolicy(&config.Config{AutoReconnect: false, ConnectionHeartbitIntervalMinutes: 5})
 	if !disabled.DisableHealthChecks || disabled.MaxRetries != 1 {
 		t.Fatalf("disabled policy=%+v", disabled)
-	}
-}
-
-func TestDirectAgentInvokerDisabledDoesNotBlockStartup(t *testing.T) {
-	invoker, err := directAgentInvoker(&config.Config{}, nil, nil, roomDirectoryForMainTest{})
-	if err != nil {
-		t.Fatalf("disabled configuration must not block startup: %v", err)
-	}
-	if invoker != nil {
-		t.Fatal("disabled configuration unexpectedly constructed a direct invoker")
-	}
-}
-
-func TestOutputFinalizerUsesResolvedMarkerAndBound(t *testing.T) {
-	resolved := config.ResolvedAgentConfig{AgentConfig: config.AgentConfig{NoReplyMarker: "marker", MaxOutputChars: 17}}
-	got, err := outputFinalizer(resolved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.NoReplyMarker != "marker" || got.MaxOutputChars != 17 {
-		t.Fatalf("finalizer = %#v", got)
 	}
 }
 
@@ -251,6 +231,9 @@ func (liveAgentRepositoryStub) LoadAgentMemory(context.Context, string, int64, i
 func (liveAgentRepositoryStub) AppendAgentMemory(context.Context, string, string, string, int64, int64) error {
 	return nil
 }
+func (liveAgentRepositoryStub) AppendAgentTurn(context.Context, repository.AgentTurnRecord) error {
+	return nil
+}
 func (liveAgentRepositoryStub) LoadAgentToolEvidence(context.Context, string, int64, int) ([]repository.AgentToolEvidence, error) {
 	return []repository.AgentToolEvidence{}, nil
 }
@@ -270,148 +253,128 @@ func (mainTestGateway) Execute(context.Context, api.Context, string, string) (co
 	return commandgateway.Execution{}, nil
 }
 
-func TestNewAgentToolLoopRegistersEveryAgentCommandWithContextualVisibility(t *testing.T) {
-	catalog, err := prompt.NewCatalog(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assembler, err := assemble.New(assemble.Config{}, catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := roomDirectoryForMainTest{}
-	loop, err := newAgentToolLoop(config.ResolvedAgentConfig{AgentConfig: config.AgentConfig{ContextMessageLimit: 1, MaxSteps: 5, MaxTools: 4}}, liveAgentRepositoryStub{}, assembler, catalog, mainTestClient{}, directory, mainTestGateway{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, definition := range commandcatalog.AgentEntries() {
-		if _, ok := loop.Registry.Lookup("saturn_" + definition.Canonical); !ok {
-			t.Fatalf("missing agent command tool for %q", definition.Canonical)
-		}
-	}
-	if _, duplicate := loop.Registry.Lookup("run_command"); duplicate {
-		t.Fatal("production inventory exposes both concrete command tools and run_command")
-	}
-	if loop.Limits.MaxSteps != 5 || loop.Limits.MaxToolCalls != 4 {
-		t.Fatalf("registry limits=%+v", loop.Limits)
-	}
-	public, _ := api.NewContext("room", "caller", "", "", false, []string{})
-	if definitionNames(loop.Registry.Definitions(public))["saturn_prefix"] {
-		t.Fatal("admin command exposed to public caller")
-	}
-	creator, _ := api.NewContextWithCapabilities("room", "creator", "trip", "", false, []string{}, []api.Capability{api.ModerationCommands, api.PermanentBan, api.AdminCommands})
-	if !definitionNames(loop.Registry.Definitions(creator))["saturn_prefix"] || !definitionNames(loop.Registry.Definitions(creator))["saturn_ban"] {
-		t.Fatal("creator command inventory is incomplete")
-	}
-	manifest, err := loop.Registry.Manifest(creator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owners := map[string][]string{}
-	for _, entry := range manifest.Tools {
-		owners[entry.PrimaryIntent] = append(owners[entry.PrimaryIntent], entry.Name)
-	}
-	for intent, want := range map[string]string{
-		"current_room_presence":     "room_users",
-		"remote_room_presence":      "saturn_list",
-		"named_user_public_history": "user_message_history",
-		"trip_nicknames":            "saturn_nicks",
-	} {
-		if got := owners[intent]; len(got) != 1 || got[0] != want {
-			t.Fatalf("primary intent %q owners=%v, want [%s]", intent, got, want)
-		}
-	}
-}
-
-func definitionNames(definitions []contract.Definition) map[string]bool {
-	names := make(map[string]bool, len(definitions))
-	for _, definition := range definitions {
-		names[definition.Name] = true
-	}
-	return names
-}
-
 type roomDirectoryForMainTest struct{}
-
-type mainTestClient struct{}
-
-func (mainTestClient) Complete(context.Context, llm.LlmRequest) (llm.LlmResponse, error) {
-	return llm.LlmResponse{}, nil
-}
-
-type plannerProbeClient struct {
-	objective      string
-	plannerCalls   int
-	executionCalls int
-	gateCalls      int
-}
-
-func (c *plannerProbeClient) Complete(_ context.Context, request llm.LlmRequest) (llm.LlmResponse, error) {
-	switch {
-	case mainRequestHasTool(request, "submit_task_plan"):
-		c.plannerCalls++
-		return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("plan", "submit_task_plan", map[string]any{
-			"objective": c.objective, "constraints": []any{}, "obligations": []any{},
-		})}, "tool_calls"), nil
-	case mainRequestHasTool(request, "submit_completion_assessment"):
-		c.gateCalls++
-		return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("assessment", "submit_completion_assessment", map[string]any{
-			"decision": "FINAL", "feedback": "The direct answer satisfies the request.", "replyMode": "SEND",
-		})}, "tool_calls"), nil
-	default:
-		c.executionCalls++
-		return llm.NewLlmResponse("hello", nil, "stop"), nil
-	}
-}
-
-func mainRequestHasTool(request llm.LlmRequest, want string) bool {
-	for _, raw := range request.Tools() {
-		definition, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		function, ok := definition["function"].(map[string]any)
-		if !ok {
-			continue
-		}
-		if name, _ := function["name"].(string); name == want {
-			return true
-		}
-	}
-	return false
-}
 
 func (roomDirectoryForMainTest) FindRoomUsers(string) (tool.RoomUserSnapshot, bool) {
 	return tool.RoomUserSnapshot{}, false
 }
 
-func TestProductionToolLoopStartsWithExecutionInsteadOfSemanticPlanning(t *testing.T) {
-	const objective = "say hello"
-	catalog, err := prompt.NewCatalog(nil)
+func TestNewAgentToolsReturnsProductionInventoryInOrder(t *testing.T) {
+	agentToolNames := func(tools []pastor.Tool) []string {
+		names := make([]string, len(tools))
+		for i, registered := range tools {
+			names[i] = registered.Name()
+		}
+		return names
+	}
+	want := []string{"user_message_history", "room_users"}
+	for _, definition := range commandcatalog.AgentEntries() {
+		want = append(want, "saturn_"+definition.Canonical)
+	}
+	if len(want) == 2 {
+		t.Fatal("agent command catalog is empty")
+	}
+	resolved := config.ResolvedAgentConfig{}
+	tools, err := newAgentTools(resolved, liveAgentRepositoryStub{}, roomDirectoryForMainTest{}, mainTestGateway{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assembler, err := assemble.New(assemble.Config{}, catalog)
+	if got := agentToolNames(tools); !reflect.DeepEqual(got, want) {
+		t.Fatalf("inventory without SQL = %v, want %v", got, want)
+	}
+
+	resolved.SQL.Enabled = true
+	tools, err = newAgentTools(resolved, firstRequestRepository{}, roomDirectoryForMainTest{}, mainTestGateway{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &plannerProbeClient{objective: objective}
-	loop, err := newAgentToolLoop(
-		config.ResolvedAgentConfig{AgentConfig: config.AgentConfig{ContextMessageLimit: 1, MaxSteps: 3, MaxTools: 1}},
-		liveAgentRepositoryStub{}, assembler, catalog, client, roomDirectoryForMainTest{}, mainTestGateway{},
-	)
-	if err != nil {
-		t.Fatal(err)
+	wantSQL := append(append([]string(nil), want...), "database_query", "database_schema", "database_sql")
+	if got := agentToolNames(tools); !reflect.DeepEqual(got, wantSQL) {
+		t.Fatalf("inventory with SQL = %v, want %v", got, wantSQL)
 	}
-	invocation := runtime.NewInvocation("planner-probe", runtime.NewContext("room", "caller", "", "", false, nil), objective, runtime.DIRECT, "", false)
-	completion, err := loop.CompleteWithEvidence(context.Background(), invocation, nil, "")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := newAgentTools(resolved, liveAgentRepositoryStub{}, roomDirectoryForMainTest{}, mainTestGateway{}); err == nil || err.Error() != "agent SQL repository composition is incomplete" {
+		t.Fatalf("SQL inventory over a repository without SQL support: %v", err)
 	}
-	if completion.Response.Content() != "hello" {
-		t.Fatalf("response=%q", completion.Response.Content())
+	for name, build := range map[string]func() ([]pastor.Tool, error){
+		"repository": func() ([]pastor.Tool, error) {
+			return newAgentTools(resolved, nil, roomDirectoryForMainTest{}, mainTestGateway{})
+		},
+		"directory": func() ([]pastor.Tool, error) {
+			return newAgentTools(resolved, firstRequestRepository{}, nil, mainTestGateway{})
+		},
+		"gateway": func() ([]pastor.Tool, error) {
+			return newAgentTools(resolved, firstRequestRepository{}, roomDirectoryForMainTest{}, nil)
+		},
+	} {
+		if tools, err := build(); err == nil || tools != nil || err.Error() != "agent tool composition is incomplete" {
+			t.Fatalf("missing %s: tools=%v err=%v", name, tools, err)
+		}
 	}
-	if client.plannerCalls != 0 || client.executionCalls != 1 || client.gateCalls != 0 {
-		t.Fatalf("provider calls: planner=%d execution=%d gate=%d", client.plannerCalls, client.executionCalls, client.gateCalls)
+}
+
+type liveAgentChatMessage struct {
+	author, text string
+	whisper      bool
+}
+
+// liveAgentChatEngine is the least a master must provide for a composed agent
+// to answer one direct request: room identity and chat delivery.
+type liveAgentChatEngine struct {
+	common.Engine
+	sent chan liveAgentChatMessage
+}
+
+func (liveAgentChatEngine) GetName() string                           { return "zenbot" }
+func (liveAgentChatEngine) GetChannel() string                        { return "programming" }
+func (liveAgentChatEngine) GetPrefix() string                         { return "." }
+func (liveAgentChatEngine) GetActiveUsers() *map[*model.User]struct{} { return nil }
+func (e liveAgentChatEngine) SendChatMessage(author, text string, whisper bool) (string, error) {
+	e.sent <- liveAgentChatMessage{author: author, text: text, whisper: whisper}
+	return text, nil
+}
+
+func TestNewLiveAgentDeliversRepliesAndFailureNoticesThroughTheEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{name: "reply", status: http.StatusOK, body: `{"choices":[{"index":0,"message":{"role":"assistant","content":"scripted answer"},"finish_reason":"stop"}]}`, want: "\nscripted answer"},
+		{name: "failure notice", status: http.StatusBadRequest, body: `{"error":{"message":"scripted provider rejection"}}`, want: delivery.FailureReply(errors.New("provider"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer provider.Close()
+			// The process environment overrides configured values, so pin the
+			// provider settings to the loopback server.
+			t.Setenv("enabled", "true")
+			t.Setenv("endpoint", provider.URL)
+			t.Setenv("model", "scripted")
+			engine := liveAgentChatEngine{sent: make(chan liveAgentChatMessage, 4)}
+			agent, err := newLiveAgent(&config.Config{Agent: config.AgentConfig{Enabled: true, Endpoint: provider.URL, Model: "scripted", CreatorTrip: "creator"}}, engine, &liveAgentRepositoryStub{}, roomDirectoryForMainTest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			if err := agent.DirectSubmitter.Submit(context.Background(), &model.ChatMessage{Name: "alice", Trip: "UsEr01", Text: ".l hello"}, "hello"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-engine.sent:
+				if got.author != "alice" || got.text != tc.want || got.whisper {
+					t.Fatalf("delivered %#v, want %q to alice in public", got, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("composed runtime delivered nothing through the engine")
+			}
+			select {
+			case extra := <-engine.sent:
+				t.Fatalf("unexpected second delivery %#v", extra)
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
 	}
 }

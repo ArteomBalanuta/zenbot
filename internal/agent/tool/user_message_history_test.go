@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 	"zenbot/internal/repository"
 )
 

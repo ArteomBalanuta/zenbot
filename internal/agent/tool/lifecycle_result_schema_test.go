@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArteomBalanuta/pastor/contract"
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/commandgateway"
 	agenttool "zenbot/internal/agent/tool"
-	"zenbot/internal/agent/tool/contract"
 )
 
 func TestLifecycleResultSchemaWithholdsMalformedFactsAndPreservesReceipts(t *testing.T) {
