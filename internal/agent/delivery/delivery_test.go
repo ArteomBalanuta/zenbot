@@ -71,7 +71,7 @@ func realIncomplete(t *testing.T, result contract.Result) error {
 		Model: pastor.ModelFunc(func(context.Context, llm.LlmRequest) (llm.LlmResponse, error) {
 			round++
 			if round == 1 {
-				return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("call-1", "notify", `{"value":"x"}`)}, "tool_calls"), nil
+				return llm.NewLlmResponse(nil, []llm.LlmToolCall{llm.NewLlmToolCall("call-1", "notify", `{"value":"`+failureReplySecret+`"}`)}, "tool_calls"), nil
 			}
 			return llm.LlmResponse{}, errors.New("provider cause containing " + failureReplySecret)
 		}),
@@ -248,6 +248,26 @@ func TestFailureReplyRendersReceiptStatesFromWrappedIncompleteTurn(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestFailureReplyExcludesReceiptArguments(t *testing.T) {
+	reply := FailureReply(&pastor.IncompleteTurnError{Receipts: []pastor.Receipt{{
+		CallID:    "c",
+		Tool:      "t",
+		Arguments: json.RawMessage(`{"secret":"` + failureReplySecret + `"}`),
+		Status:    "success",
+	}}})
+	if strings.Contains(reply, failureReplySecret) || strings.Contains(reply, "secret") {
+		t.Fatalf("reply rendered call arguments: %q", reply)
+	}
+}
+
+func TestFailureSendsPublicVisibilityWhenRequestIsPublic(t *testing.T) {
+	engine := &recordingEngine{}
+	Failure(func() common.Engine { return engine })(context.Background(), testRequest(false), errors.New("plain"))
+	if len(engine.sent) != 1 || engine.sent[0].private || engine.sent[0].nick != "alice" {
+		t.Fatalf("sent=%v, want one public message to alice", engine.sent)
 	}
 }
 
