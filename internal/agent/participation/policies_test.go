@@ -3,6 +3,9 @@ package participation
 import (
 	"testing"
 	"time"
+
+	"github.com/ArteomBalanuta/pastor"
+
 	"zenbot/internal/agent/api"
 	"zenbot/internal/model"
 )
@@ -51,11 +54,11 @@ func TestFactoryUsesTrustedCapabilitiesAndPreservesMessage(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	c := inv.Context()
+	c := inv.Context
 	if !c.HasCapability(api.AdminCommands) || !c.HasCapability(api.PermanentBan) || c.MemoryKey() == "room" {
 		t.Fatalf("trusted context mismatch: %v", c)
 	}
-	if inv.CurrentMessageText() == nil || *inv.CurrentMessageText() != m.Text {
+	if inv.CurrentMessage != m.Text {
 		t.Fatal("inbound text not preserved")
 	}
 }
@@ -80,9 +83,9 @@ func TestPipelineRejectsCaseInsensitiveSelfAndConventionalBotAuthors(t *testing.
 	}
 }
 
-type recordingPipelineSubmitter struct{ invocations []api.Invocation }
+type recordingPipelineSubmitter struct{ invocations []pastor.Request }
 
-func (s *recordingPipelineSubmitter) Submit(inv api.Invocation) error {
+func (s *recordingPipelineSubmitter) Submit(inv pastor.Request) error {
 	s.invocations = append(s.invocations, inv)
 	return nil
 }

@@ -28,11 +28,11 @@ func TestRoomParticipationDerivesSemanticTargetOnlyFromResolvedAuthor(t *testing
 	if err != nil || claimed || len(submitter.invocations) != 1 {
 		t.Fatalf("resolved semantic candidate claimed=%v err=%v invocations=%d", claimed, err, len(submitter.invocations))
 	}
-	if submitter.invocations[0].Mode() != api.MODERATION {
-		t.Fatalf("mode = %s", submitter.invocations[0].Mode())
+	if submitter.invocations[0].Mode != api.MODERATION {
+		t.Fatalf("mode = %s", submitter.invocations[0].Mode)
 	}
-	if got := submitter.invocations[0].Context().ModerationTarget(); got == nil || *got != "canonical-author" {
-		t.Fatalf("moderation target = %v", got)
+	if got := submitter.invocations[0].Context.RestrictedTarget; got != "canonical-author" {
+		t.Fatalf("moderation target = %q", got)
 	}
 
 	claimed, err = p.Handle(context.Background(), &message.Context{

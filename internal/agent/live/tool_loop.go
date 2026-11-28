@@ -101,7 +101,7 @@ func (l ToolLoop) CompleteWithEvidenceAndHistorical(ctx context.Context, inv run
 	allowed := append(append([]string(nil), l.allowed...), readToolResultName)
 	registry := tool.NewRegistry(requestTools, allowed)
 	var definitions []any
-	if !agent.Whisper() {
+	if !agent.Private {
 		definitions, err = providerToolDefinitions(registry, agent)
 		if err != nil {
 			return completion, err

@@ -54,7 +54,7 @@ func AgentCommandAuthorized(caller api.Context, definition common.CommandDefinit
 // AgentRunCommandAliases derives the compact compatibility tool's enum from
 // the same command catalog and the caller's trusted capabilities.
 func AgentRunCommandAliases(caller api.Context) []string {
-	if caller.ModerationTarget() != nil {
+	if caller.RestrictedTarget != "" {
 		return commandcatalog.ModerationReviewRunCommandAliases()
 	}
 	return commandcatalog.RunCommandAliases(caller.HasCapability(api.ModerationCommands), caller.HasCapability(api.PermanentBan))

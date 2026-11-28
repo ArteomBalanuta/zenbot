@@ -27,7 +27,7 @@ type RunCommand struct{ Gateway commandgateway.Gateway }
 
 func (t RunCommand) Name() string { return runCommandName }
 
-func (t RunCommand) Authorized(caller api.Context) bool { return caller.ModerationTarget() == nil }
+func (t RunCommand) Authorized(caller api.Context) bool { return caller.RestrictedTarget == "" }
 
 func (t RunCommand) Descriptor(caller api.Context) (contract.Descriptor, error) {
 	parameters, err := json.Marshal(map[string]any{
@@ -146,7 +146,7 @@ func commandExecutionFailure(toolName string, execution commandgateway.Execution
 }
 
 func runCommandAliases(caller api.Context) []string {
-	if caller.ModerationTarget() != nil {
+	if caller.RestrictedTarget != "" {
 		return commandcatalog.ModerationReviewRunCommandAliases()
 	}
 	return commandcatalog.RunCommandAliases(caller.HasCapability(api.ModerationCommands), caller.HasCapability(api.PermanentBan))

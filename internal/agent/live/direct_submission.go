@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ArteomBalanuta/pastor"
+
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/participation"
 	"zenbot/internal/model"
@@ -12,14 +14,14 @@ import (
 
 // AgentService is the application-private live-agent submission boundary.
 type AgentService interface {
-	Submit(api.Invocation) error
+	Submit(pastor.Request) error
 	Close()
 }
 
 // invocationFactory permits the adapter's invalid-input contract to verify that
 // no invocation is created before validation succeeds.
 type invocationFactory interface {
-	Create(participation.TrustedSnapshot, model.ChatMessage, string, api.InvocationMode, bool) (api.Invocation, error)
+	Create(participation.TrustedSnapshot, model.ChatMessage, string, api.InvocationMode, bool) (pastor.Request, error)
 }
 
 // DirectSubmissionAdapter converts trusted listener state into one DIRECT invocation.
@@ -53,9 +55,9 @@ func (a DirectSubmissionAdapter) submit(ctx context.Context, message *model.Chat
 		return fmt.Errorf("direct agent room is required")
 	}
 	snapshot.Users = append([]string(nil), snapshot.Users...)
-	invocation, err := a.Factory.Create(snapshot, *message, prompt, mode, true)
+	request, err := a.Factory.Create(snapshot, *message, prompt, mode, true)
 	if err != nil {
 		return err
 	}
-	return a.Service.Submit(invocation)
+	return a.Service.Submit(request)
 }

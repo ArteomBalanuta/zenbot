@@ -195,7 +195,7 @@ func (m TurnMemory) LoadHistoricalEvidenceContext(parent context.Context, ctx ap
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	if ctx.Whisper() {
+	if ctx.Private {
 		return []HistoricalEvidence{}, nil
 	}
 	loader, ok := m.store.(interface {
@@ -270,7 +270,7 @@ func (m TurnMemory) AppendTurnContext(parent context.Context, ctx api.Context, u
 	if err := m.AppendContext(parent, ctx, user, assistant, ""); err != nil {
 		return err
 	}
-	if ctx.Whisper() || len(evidence) == 0 {
+	if ctx.Private || len(evidence) == 0 {
 		return nil
 	}
 	return m.AppendToolEvidenceContext(parent, ctx, evidence)

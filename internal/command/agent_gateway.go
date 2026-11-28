@@ -90,21 +90,14 @@ func (g agentCommandGateway) Execute(ctx context.Context, caller api.Context, co
 	if !configuredCommandAvailable(g.engine, definition.Canonical, agentInvocation) {
 		return CommandExecution{Status: commandgateway.OutcomeRejected}, fmt.Errorf("command is unavailable")
 	}
-	trip, hash := "", ""
-	if v := caller.Trip(); v != nil {
-		trip = *v
-	}
-	if v := caller.Hash(); v != nil {
-		hash = *v
-	}
 	arguments = strings.TrimSpace(arguments)
 	text := g.engine.GetPrefix() + alias
 	if arguments != "" {
 		text += " " + arguments
 	}
-	message := &model.ChatMessage{Name: caller.Nick(), Trip: trip, Hash: hash, Channel: caller.Room(), Text: text, Whisper: caller.Whisper(), IsWhisper: caller.Whisper()}
+	message := &model.ChatMessage{Name: caller.Actor, Trip: caller.Identity, Hash: caller.SecondaryIdentity, Channel: caller.Scope, Text: text, Whisper: caller.Private, IsWhisper: caller.Private}
 	ctx, mutations := common.WithMutationRecorder(ctx)
-	capturing := &agentCaptureEngine{Engine: g.engine, invocationWhisper: caller.Whisper()}
+	capturing := &agentCaptureEngine{Engine: g.engine, invocationWhisper: caller.Private}
 	// Effects may already exist when a later command operation or audit fails.
 	// Preserve receipts on every return, including panics after delivery.
 	defer func() {

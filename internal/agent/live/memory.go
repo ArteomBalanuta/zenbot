@@ -104,7 +104,7 @@ func (s PersistentMemoryStore) AppendEvidenceContext(ctx context.Context, agent 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if agent.Whisper() || s.ToolEvidenceRepository == nil || s.TTL <= 0 {
+	if agent.Private || s.ToolEvidenceRepository == nil || s.TTL <= 0 {
 		return fmt.Errorf("tool evidence store is not configured")
 	}
 	now := s.now()
@@ -122,7 +122,7 @@ func (s PersistentMemoryStore) LoadToolEvidenceContext(ctx context.Context, agen
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if agent.Whisper() {
+	if agent.Private {
 		return []repository.AgentToolEvidence{}, nil
 	}
 	if s.ToolEvidenceRepository == nil || s.Turns < 1 || s.TTL <= 0 {
@@ -153,7 +153,7 @@ func (s PersistentMemoryStore) AppendTurnContext(ctx context.Context, agent api.
 	}
 	now := s.now()
 	record := repository.AgentTurnRecord{IdentityKey: agent.MemoryKey(), User: user, Assistant: assistant, CreatedOnMillis: now.UnixMilli(), ExpiresOnMillis: now.Add(s.TTL).UnixMilli()}
-	if !agent.Whisper() {
+	if !agent.Private {
 		record.Evidence = make([]repository.AgentTurnEvidence, len(evidence))
 		for index, item := range evidence {
 			record.Evidence[index] = repository.AgentTurnEvidence{ToolName: item.Tool, Content: item.Content}

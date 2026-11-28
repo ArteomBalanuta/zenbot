@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ArteomBalanuta/pastor"
+
 	"zenbot/internal/agent/api"
 	"zenbot/internal/agent/participation"
 	"zenbot/internal/common"
@@ -36,11 +38,11 @@ func (participationEngine) GetName() string   { return "bot" }
 func (participationEngine) GetPrefix() string { return "!" }
 
 type recordingSubmitter struct {
-	invocations []api.Invocation
+	invocations []pastor.Request
 	err         error
 }
 
-func (s *recordingSubmitter) Submit(inv api.Invocation) error {
+func (s *recordingSubmitter) Submit(inv pastor.Request) error {
 	s.invocations = append(s.invocations, inv)
 	return s.err
 }
@@ -59,11 +61,11 @@ func TestRoomParticipationClaimsPublicMentionWithTrustedSnapshot(t *testing.T) {
 		t.Fatalf("claimed=%v err=%v invocations=%d", claimed, err, len(submitter.invocations))
 	}
 	inv := submitter.invocations[0]
-	if inv.Mode() != api.MENTION || inv.Prompt() != "help" || !inv.CommandOriginated() || inv.Context().Room() != "trusted-room" || inv.Context().Nick() != "alice" || inv.Context().Trip() == nil || *inv.Context().Trip() != "creator" || inv.Context().Hash() == nil || *inv.Context().Hash() != "trusted-hash" || !inv.Context().HasCapability(api.DynamicSQL) || !inv.Context().HasCapability(api.ModerationCommands) {
+	if inv.Mode != api.MENTION || inv.Prompt != "help" || !inv.Explicit || inv.Context.Scope != "trusted-room" || inv.Context.Actor != "alice" || inv.Context.Identity != "creator" || inv.Context.SecondaryIdentity != "trusted-hash" || !inv.Context.HasCapability(api.DynamicSQL) || !inv.Context.HasCapability(api.ModerationCommands) {
 		t.Fatalf("unexpected invocation: %#v", inv)
 	}
 	users[0] = "mutated"
-	if inv.Context().RoomUsers()[0] != "alice" {
+	if inv.Context.Participants[0] != "alice" {
 		t.Fatal("invocation retained mutable trusted users")
 	}
 }
@@ -171,7 +173,7 @@ func TestRoomParticipationAmbientCadenceSkipsMentionAndQuiet(t *testing.T) {
 			t.Fatal("mention was not claimed")
 		}
 	}
-	if len(submitter.invocations) != 2 || submitter.invocations[0].Mode() != api.MENTION || submitter.invocations[1].Mode() != api.AMBIENT {
+	if len(submitter.invocations) != 2 || submitter.invocations[0].Mode != api.MENTION || submitter.invocations[1].Mode != api.AMBIENT {
 		t.Fatalf("submissions = %#v", submitter.invocations)
 	}
 }
@@ -202,7 +204,7 @@ func TestRoomParticipationQuietSuppressesOnlyAmbientForIdentityAndRoom(t *testin
 	}
 	now = now.Add(time.Minute)
 	handle("alice-renamed", "same", "ambient after expiry")
-	if len(submitter.invocations) != 3 || submitter.invocations[0].Mode() != api.AMBIENT || submitter.invocations[1].Mode() != api.MENTION || submitter.invocations[2].Mode() != api.AMBIENT {
+	if len(submitter.invocations) != 3 || submitter.invocations[0].Mode != api.AMBIENT || submitter.invocations[1].Mode != api.MENTION || submitter.invocations[2].Mode != api.AMBIENT {
 		t.Fatalf("submissions = %#v", submitter.invocations)
 	}
 }
