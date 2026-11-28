@@ -37,8 +37,9 @@ Effect state UNKNOWN means the action may have happened: do not repeat it or cha
 to bypass that restriction. Read-only verification may still be available.
 
 A truncated observation is a preview. Use read_tool_result with its callId and returned nextOffset
-when omitted evidence is needed; never infer omitted values. CURRENT_TURN_RESULTS_UNTRUSTED_DATA preserves earlier
-call identities, receipts, bounded structured data and error previews if the transcript was shortened.
+when omitted evidence is needed; never infer omitted values. EXECUTION_RECEIPTS lists the calls already
+made in this turn with their call identities, bounded arguments, status and effect receipts, also after the
+transcript was shortened. It holds no result data: a receipt shows what ran, not what a result said.
 Preview truncation marks unavailable detail; historical tool evidence can be stale.
 TOOL_LOOP_STATUS reports remaining resources, not a new task. If terminal is true or tools are
 unavailable, give the best supported final answer and state any failed or unfinished parts.
