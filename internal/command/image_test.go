@@ -272,6 +272,8 @@ func TestImageCommandRepliesToCaller(t *testing.T) {
 		{text: ".g red apple", prompt: "red apple", reply: "@alice " + imageReply},
 		{text: ".g red apple", prompt: "red apple", reply: "/whisper @alice .\n" + imageReply, whisper: true},
 		{text: ".g   red  \"apple\"\nпо-русски  ", prompt: "red  \"apple\"\nпо-русски", reply: "@alice " + imageReply},
+		{text: ". g red apple", prompt: "red apple", reply: "@alice " + imageReply},
+		{text: ". g red apple", prompt: "red apple", reply: "/whisper @alice .\n" + imageReply, whisper: true},
 	} {
 		frame := chatFrame(t, "alice", test.text)
 		if test.whisper {
@@ -295,7 +297,7 @@ func TestImageCommandWithNothingToDo(t *testing.T) {
 	servers := newImageServers(t)
 	configured := imageConfig(t, servers)
 	engine, room := newImageRoom(t, configured)
-	for _, text := range []string{".g", ".g    "} {
+	for _, text := range []string{".g", ".g    ", ". g"} {
 		say(t, engine, "alice", text)
 		room.expect(t, "@alice Example: .g red apple")
 	}
