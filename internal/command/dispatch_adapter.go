@@ -122,7 +122,7 @@ func RegisterUserUtilitiesWithDirectAgent(e common.Engine, submitter DirectAgent
 	if catalogError != nil {
 		return fmt.Errorf("Saturn command catalog: %w", catalogError)
 	}
-	canonicals := []string{"help", "crashcourse", "say", "afk", "list", "ping", "version", "ape", "coin", "weather", "time", "info", "users", "nicks", "sub", "unsub", "memory", "dbzhelp", "msgchannel"}
+	canonicals := []string{"help", "crashcourse", "say", "afk", "list", "ping", "version", "ape", "coin", "weather", "time", "g", "info", "users", "nicks", "sub", "unsub", "memory", "dbzhelp", "msgchannel"}
 	canonicals = append(canonicals, "captcha", "authorize", "deauthorize", "lock", "overflow", "ban", "kick", "unban", "unbanall", "mute", "unmute", "color", "flair", "nuke", "resurrect", "prefix")
 	if _, ok := e.(common.AutoMoveController); ok {
 		canonicals = append(canonicals, "automove")

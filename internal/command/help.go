@@ -111,6 +111,7 @@ const userCommands = " help,h       - shows this help output\n" 
 	" vibe - summarizes recent room conversation and participant vibes (public room only)\n" +
 	" afk [reason]   - marks you as AFK\n" +
 	" ape,harambe   - prints an ape\n" +
+	" g <prompt>    - generates an image and replies with its public catbox link\n" +
 	" howto,hcguide  - shows the moderation crash course\n" +
 	" info,whois <nick>  - shows a user's trip and hash\n" +
 	" lastseen <name>  - shows when a user was last active\n" +

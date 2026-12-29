@@ -547,6 +547,8 @@ func newCommand(canonical string, aliases []string, role model.Role, e common.En
 		return &weatherCommand{b}
 	case "time":
 		return &timeCommand{b}
+	case "g":
+		return &imageCommand{b}
 	case "say":
 		return &sayCommand{b}
 	case "afk":

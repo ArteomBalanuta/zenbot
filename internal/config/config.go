@@ -89,6 +89,7 @@ func normalizeListValue(value any) any {
 }
 
 func (c *Config) Normalize() {
+	c.Image.normalize()
 	if strings.TrimSpace(c.WebsocketUrl) == "" {
 		c.WebsocketUrl = strings.TrimSpace(c.WsUrl)
 	}

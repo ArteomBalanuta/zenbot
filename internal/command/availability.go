@@ -37,6 +37,8 @@ func configuredCommandAvailable(engine common.Engine, canonical string, surface 
 		return services != nil && services.Weather != nil
 	case "time":
 		return services != nil && services.Time != nil
+	case "g":
+		return services != nil && services.Images != nil
 	case "users":
 		return services != nil && services.Users != nil && (configuredDependency(services.Users.GroupB) || configuredDependency(services.Users.Queries))
 	case "nicks":
