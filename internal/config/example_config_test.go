@@ -46,6 +46,14 @@ func TestExampleConfigDocumentsAndResolvesProductionAgentSurface(t *testing.T) {
 			t.Errorf("config.example.toml does not define profiling.%s", key)
 		}
 	}
+	for _, key := range []string{"endpoint", "uploadUrl", "token"} {
+		if !metadata.IsDefined("image", key) {
+			t.Errorf("config.example.toml does not define image.%s", key)
+		}
+	}
+	if cfg.Image.Token != "" {
+		t.Errorf("config.example.toml image.token = %q, want blank", cfg.Image.Token)
+	}
 	cfg.Normalize()
 	resolved, err := cfg.Agent.Resolve(ValueReader{})
 	if err != nil {
@@ -82,6 +90,9 @@ func TestEnvironmentExampleDocumentsEveryAgentRuntimeOverride(t *testing.T) {
 		"SATURN_AGENT_NO_REPLY_MARKER",
 		"SATURN_AGENT_MAX_RETRIES",
 		"SATURN_AGENT_RETRY_BACKOFF_MILLIS",
+		"ZENBOT_IMAGE_ENDPOINT",
+		"ZENBOT_IMAGE_UPLOAD_URL",
+		"ZENBOT_IMAGE_TOKEN",
 		"ZENBOT_PROFILING_ENABLED",
 		"ZENBOT_PROFILING_LISTEN_ADDRESS",
 		"ZENBOT_PROFILING_SLOW_COMMAND_THRESHOLD_MILLIS",

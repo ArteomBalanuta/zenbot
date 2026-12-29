@@ -27,6 +27,7 @@ type Config struct {
 	DbPath                            string          `toml:"dbPath"`
 	Agent                             AgentConfig     `toml:"agent"`
 	Profiling                         ProfilingConfig `toml:"profiling"`
+	Image                             ImageConfig     `toml:"image"`
 }
 
 // UnmarshalTOML accepts both Zenbot arrays and Saturn's comma-separated list

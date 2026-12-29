@@ -102,6 +102,15 @@ func TestRegisteredHelpListsPublicMsgChannelOnceInUserCommands(t *testing.T) {
 	}
 }
 
+func TestRegisteredHelpListsImageCommand(t *testing.T) {
+	payload := executeRegisteredHelp(t)
+	logical := strings.ReplaceAll(strings.ReplaceAll(payload, "\u2009", ""), "\n- ", "- ")
+	userStart := strings.Index(logical, "User commands:")
+	if userStart < 0 || strings.Count(logical[userStart:], " g <prompt>- ") != 1 {
+		t.Fatalf("help does not list g <prompt> once among the user commands: %q", payload)
+	}
+}
+
 func TestAlignHelpProcessesActualNewlinesAndPreservesNonCommandRows(t *testing.T) {
 	input := "\u9577\u547d\u4ee4 - first\nx - second\n\nExample: !x\n"
 	want := "長命令" + strings.Repeat("\u2009", 29) + "- first\nx" + strings.Repeat("\u2009", 31) + "- second\n\nExample: !x\n"

@@ -41,6 +41,7 @@ type Bundle struct {
 	Activity   *ActivityService
 	ShadowBans *ShadowBanService
 	SQLCommand RawSQLQuery
+	Images     *ImageService
 }
 
 type UserService struct {
