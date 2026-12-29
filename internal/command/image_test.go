@@ -236,9 +236,19 @@ func newImageRoom(t *testing.T, cfg *config.Config) (*core.EngineImpl, *chatReco
 	return engine, prepareImageRoom(t, engine)
 }
 
-func chatFrame(t *testing.T, name, text string, whisper bool) string {
+func chatFrame(t *testing.T, name, text string) string {
 	t.Helper()
-	frame, err := json.Marshal(map[string]any{"cmd": "chat", "nick": name, "text": text, "whisper": whisper})
+	frame, err := json.Marshal(map[string]any{"cmd": "chat", "nick": name, "text": text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(frame)
+}
+
+// whisperFrame is the info message hack.chat delivers for a whisper to the bot.
+func whisperFrame(t *testing.T, name, text string) string {
+	t.Helper()
+	frame, err := json.Marshal(map[string]any{"cmd": "info", "type": "whisper", "from": name, "text": name + " whispered: " + text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +257,7 @@ func chatFrame(t *testing.T, name, text string, whisper bool) string {
 
 func say(t *testing.T, engine *core.EngineImpl, name, text string) {
 	t.Helper()
-	engine.DispatchMessage(chatFrame(t, name, text, false))
+	engine.DispatchMessage(chatFrame(t, name, text))
 }
 
 const imageReply = "![](" + catboxURL + ")"
@@ -263,7 +273,11 @@ func TestImageCommandRepliesToCaller(t *testing.T) {
 		{text: ".g red apple", prompt: "red apple", reply: "/whisper @alice .\n" + imageReply, whisper: true},
 		{text: ".g   red  \"apple\"\nпо-русски  ", prompt: "red  \"apple\"\nпо-русски", reply: "@alice " + imageReply},
 	} {
-		engine.DispatchMessage(chatFrame(t, "alice", test.text, test.whisper))
+		frame := chatFrame(t, "alice", test.text)
+		if test.whisper {
+			frame = whisperFrame(t, "alice", test.text)
+		}
+		engine.DispatchMessage(frame)
 		servers.expectPrompt(t, test.prompt)
 		room.expect(t, test.reply)
 		if got := <-servers.authorizations; got != "Bearer "+imageToken {
@@ -360,7 +374,7 @@ func TestImageCommandOutlivesItsMessage(t *testing.T) {
 	release := servers.holdGeneration()
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
-	engine.DispatchMessageContext(ctx, chatFrame(t, "alice", ".g cat", false))
+	engine.DispatchMessageContext(ctx, chatFrame(t, "alice", ".g cat"))
 	cancel()
 	servers.expectPrompt(t, "cat")
 	release()

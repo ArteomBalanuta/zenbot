@@ -106,7 +106,7 @@ func TestRegisteredHelpListsImageCommand(t *testing.T) {
 	payload := executeRegisteredHelp(t)
 	logical := strings.ReplaceAll(strings.ReplaceAll(payload, "\u2009", ""), "\n- ", "- ")
 	userStart := strings.Index(logical, "User commands:")
-	if userStart < 0 || strings.Count(logical[userStart:], " g <prompt>- ") != 1 {
+	if userStart < 0 || strings.Count(logical[userStart:], "\ng <prompt>- ") != 1 {
 		t.Fatalf("help does not list g <prompt> once among the user commands: %q", payload)
 	}
 }
