@@ -47,7 +47,7 @@ Aliases below are alternatives to the canonical name in the first column.
 | `afk [reason]` | `a` | Mark yourself away. Your next public message clears AFK and privately returns the latest mention received while away, if any. |
 | `ape` | `harambe` | Print an ape. |
 | `coin` | `toss`, `ct` | Toss a coin. |
-| `g <prompt>` | — | Generate an image, upload it to catbox and reply with `![](<url>)`. The picture is public to anyone with the link. Never exposed to the agent. |
+| `g <prompt>` | — | Generate a 2048x1152 image, upload it to catbox and reply with `![](<url>)` on its own line below the caller's nick. The picture is public to anyone with the link. Never exposed to the agent. |
 | `info <nick>` | `i`, `whois`, `who` | Show an active room user's current trip and hash. |
 | `lastonline <nick-or-trip>` | `seen`, `last`, `online`, `lastseen` | Show the latest persisted public message and join/leave observations across stored rooms. Ambiguous nick/trip matches are rejected. |
 | `nicks <trip>` | `t2n` | List historical publicly observed nicknames for an exact trip. |

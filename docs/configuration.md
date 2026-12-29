@@ -125,7 +125,8 @@ See [OpenRouter quickstart](https://openrouter.ai/docs/quickstart) and
 
 ## Image generation
 
-The `g` command reads `[image]`. These settings do not go through the lookup
+The `g` command reads `[image]`. It always asks for a 2048x1152 image, which is not
+a setting, so another `endpoint` has to accept that size. These settings do not go through the lookup
 described above: each has exactly one environment variable, which overrides TOML
 when it is not blank. `TOKEN` and the agent's variables never reach them.
 

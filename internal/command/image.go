@@ -56,7 +56,7 @@ func (c *imageCommand) refuse(ctx context.Context, text string) (model.Status, e
 // stopped by then fails and is only logged.
 func deliverImage(engine common.Engine, images *service.ImageService, release func(), author string, whisper bool, prompt string) {
 	defer release()
-	text := createImage(images, prompt)
+	text := createImage(images, prompt, whisper)
 	// Free the slot first, so whoever sees the answer can ask again.
 	release()
 	if _, err := engine.SendChatMessage(author, text, whisper); err != nil {
@@ -66,7 +66,7 @@ func deliverImage(engine common.Engine, images *service.ImageService, release fu
 
 // createImage returns the reply for the prompt. It recovers a panic, which
 // would otherwise end the process from this goroutine.
-func createImage(images *service.ImageService, prompt string) (reply string) {
+func createImage(images *service.ImageService, prompt string, whisper bool) (reply string) {
 	reply = imageFailedReply
 	defer func() {
 		if recover() != nil {
@@ -78,5 +78,10 @@ func createImage(images *service.ImageService, prompt string) (reply string) {
 		log.Printf("image command: %v", err)
 		return reply
 	}
-	return "![](" + url + ")"
+	// A whisper's text already starts on its own line; a room reply would
+	// follow the caller's nick.
+	if whisper {
+		return "![](" + url + ")"
+	}
+	return "\n![](" + url + ")"
 }

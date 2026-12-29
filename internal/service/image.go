@@ -21,7 +21,7 @@ import (
 const (
 	defaultGenerationTimeout = 120 * time.Second
 	defaultUploadTimeout     = 60 * time.Second
-	// A 1024x1024 PNG is about 3 MiB of base64.
+	// A 2048x1152 PNG is about 4.8 MB of base64.
 	maxGenerationResponse = 32 << 20
 	maxUploadResponse     = 1 << 10
 )
@@ -71,7 +71,7 @@ func (s *ImageService) Create(ctx context.Context, prompt string) (string, error
 }
 
 func (s *ImageService) generate(ctx context.Context, prompt string) ([]byte, string, error) {
-	payload, err := json.Marshal(map[string]string{"prompt": prompt, "size": "1024x1024", "response_format": "b64_json"})
+	payload, err := json.Marshal(map[string]string{"prompt": prompt, "size": "2048x1152", "response_format": "b64_json"})
 	if err != nil {
 		return nil, "", errors.New("the request could not be encoded")
 	}
