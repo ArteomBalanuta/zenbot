@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"log"
+	"strings"
 
 	"zenbot/internal/common"
 	"zenbot/internal/model"
@@ -24,7 +25,12 @@ func (c *imageCommand) Execute(ctx context.Context) (model.Status, error) {
 	if err := ctx.Err(); err != nil {
 		return model.FAILED, err
 	}
-	prompt := commandBody(c.message)
+	// The dispatchers accept a space after the prefix, so the prefix goes before
+	// the command name does.
+	text := strings.TrimSpace(c.message.Text)
+	text = strings.TrimPrefix(text, common.MatchCommandPrefix(text, common.CommandPrefixes(c.engine)))
+	_, body := splitCommandToken(text)
+	prompt := strings.TrimSpace(body)
 	if prompt == "" {
 		return c.refuse(ctx, "Example: "+c.engine.GetPrefix()+"g red apple")
 	}
