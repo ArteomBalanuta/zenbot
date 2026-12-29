@@ -43,6 +43,18 @@ healthCheckInterval = 5
 # Slash-prefixed entries are sent directly; use a TOML array if an entry contains commas.
 autorunCommands = ""
 
+[image]
+
+# Image generation server for the g command (OpenAI-style images API).
+# Prompts and the token are sent to it; with http:// both cross the network unencrypted.
+endpoint = "http://83.218.196.156:16261/v1/images/generations"
+
+# catbox API that hosts the pictures; anyone with a picture's link can see it.
+uploadUrl = "https://catbox.moe/user/api.php"
+
+# PRIVATE bearer token of the generation server; blank leaves g switched off.
+token = ""
+
 [profiling]
 
 # Enable diagnostic tracing for regular commands and the pprof server; excludes direct *l traces.

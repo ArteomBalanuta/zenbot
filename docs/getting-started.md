@@ -4,8 +4,8 @@
 
 Docker is the shortest path to a complete runtime. Local development is useful
 when editing Go code or running focused tests. Both paths need network access
-to the chat server. Optional weather, time, search, and agent features contact
-their configured services; running ordinary commands does not require an LLM.
+to the chat server. Optional weather, time, search, image, and agent features
+contact their configured services; running ordinary commands does not require an LLM.
 
 Use a private test room before granting moderation privileges. Do not point
 development tests or experiments at a production database.

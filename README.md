@@ -193,6 +193,8 @@ For development without Docker, follow [local setup](docs/getting-started.md#loc
 
 - User lookup, public history, private notes, queued mail, and subscriptions.
 - Weather, time, room lists, and other chat utilities.
+- Image generation with `*g <prompt>`, once an [image token](docs/configuration.md#image-generation)
+  is set. Prompts leave the bot and the pictures are public on catbox.
 - Moderation commands, auditing, and configurable automation.
 - Process-owned host recovery and replicas, plus bounded temporary room sessions.
 - Optional model-driven tool execution with authorization, deadlines, bounded

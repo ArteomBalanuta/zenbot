@@ -7,11 +7,12 @@ explicitly accepts text. Run `*help` for the in-chat reference.
 
 The [command catalog](../internal/command/catalog/catalog.go) is the source of
 truth for names, aliases, declared roles, agent access, and argument contracts.
-It currently contains 64 entries, of which 59 can be exposed as `saturn_<name>`
+It currently contains 66 entries, of which 59 can be exposed as `saturn_<name>`
 agent tools. Actual availability depends on the caller and configured services;
 the catalog count is not a promise that every deployment exposes every command.
 `l` is the direct agent entry point, `ws` and `wsa` are manual support relays,
-and `mine` and `whiskey` are unavailable legacy entries.
+`g` is started by people only, and `mine` and `whiskey` are unavailable legacy
+entries.
 
 ## Access and authorization
 
@@ -46,6 +47,7 @@ Aliases below are alternatives to the canonical name in the first column.
 | `afk [reason]` | `a` | Mark yourself away. Your next public message clears AFK and privately returns the latest mention received while away, if any. |
 | `ape` | `harambe` | Print an ape. |
 | `coin` | `toss`, `ct` | Toss a coin. |
+| `g <prompt>` | — | Generate an image, upload it to catbox and reply with `![](<url>)`. The picture is public to anyone with the link. Never exposed to the agent. |
 | `info <nick>` | `i`, `whois`, `who` | Show an active room user's current trip and hash. |
 | `lastonline <nick-or-trip>` | `seen`, `last`, `online`, `lastseen` | Show the latest persisted public message and join/leave observations across stored rooms. Ambiguous nick/trip matches are rejected. |
 | `nicks <trip>` | `t2n` | List historical publicly observed nicknames for an exact trip. |
@@ -62,6 +64,18 @@ Aliases below are alternatives to the canonical name in the first column.
 | `time <location>` | `t` | Fetch current local time for a city or location. |
 | `weather <location>` | `w`, `today` | Fetch current weather. |
 | `version` | `v` | Show the running bot version. |
+
+`g` sends the rest of the line, trimmed at both ends, to the configured image
+server and uploads the result to catbox anonymously; see
+[image generation](configuration.md#image-generation). It answers in the way it
+was called: publicly, or by whisper. An empty prompt gets a usage line, and
+without a token the reply is that image generation is not configured. The image
+is made in the background, so the room's other messages are not held up. Each
+room (the host and every replica) makes one image at a time; a second `g`
+meanwhile is told to try again and is not queued. Every failure gives the same
+short error. The command audit record says whether the request was accepted, not
+whether an image was delivered, and a room that stops during a run gets no
+reply.
 
 AFK retains only the latest public mention per away user in a room-local,
 mutex-protected memory map. Complete nickname matches (including `@nick`) are

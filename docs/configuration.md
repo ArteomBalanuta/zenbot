@@ -123,6 +123,25 @@ sends the agent's selected conversation context to the provider.
 See [OpenRouter quickstart](https://openrouter.ai/docs/quickstart) and
 [reasoning options](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
 
+## Image generation
+
+The `g` command reads `[image]`. These settings do not go through the lookup
+described above: each has exactly one environment variable, which overrides TOML
+when it is not blank. `TOKEN` and the agent's variables never reach them.
+
+| TOML key | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `endpoint` | `ZENBOT_IMAGE_ENDPOINT` | `http://83.218.196.156:16261/v1/images/generations` | OpenAI-style image generation URL. |
+| `uploadUrl` | `ZENBOT_IMAGE_UPLOAD_URL` | `https://catbox.moe/user/api.php` | catbox upload API. |
+| `token` | `ZENBOT_IMAGE_TOKEN` | none | Secret bearer token of the generation server. Without it `g` replies that image generation is not configured and sends nothing. |
+
+Prompts leave the bot for the generation server, and the pictures are uploaded
+to catbox anonymously, where anyone with the link can see them. The bot does not
+delete them. The default endpoint is plain `http://`, so the token and the
+prompts cross the network unencrypted; use an `https://` endpoint if your server
+offers one. A generation may take up to 120 s and an upload up to 60 s, and
+redirects are not followed.
+
 ## Agent memory and participation
 
 These keys also belong under `[agent]`; environment suffixes use `SATURN_AGENT_`.

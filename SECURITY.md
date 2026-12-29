@@ -51,6 +51,12 @@ that quotes privileged data, such as rows from an administrator's SQL query, is
 still stored as an answer. Do not ask the agent for sensitive data in a public
 room.
 
+The `g` command, open to everyone in a room, sends its prompt to the configured
+image server and uploads the picture to catbox without an account. The picture is
+public to anyone who has the link, and the bot cannot delete it. The default
+image endpoint uses `http://`, which carries the token and the prompts
+unencrypted.
+
 Profiling is disabled by default. When enabled, pprof endpoints expose sensitive
 runtime information without application authentication. Keep them on loopback or
 behind an authenticated access boundary. The default Make mapping binds the host
