@@ -260,7 +260,11 @@ func say(t *testing.T, engine *core.EngineImpl, name, text string) {
 	engine.DispatchMessage(chatFrame(t, name, text))
 }
 
-const imageReply = "![](" + catboxURL + ")"
+const (
+	imageReply = "![](" + catboxURL + ")"
+	// A room reply puts the picture on the line below the caller's nick.
+	roomImageReply = "\n" + imageReply
+)
 
 func TestImageCommandRepliesToCaller(t *testing.T) {
 	servers := newImageServers(t)
@@ -269,10 +273,10 @@ func TestImageCommandRepliesToCaller(t *testing.T) {
 		text, prompt, reply string
 		whisper             bool
 	}{
-		{text: ".g red apple", prompt: "red apple", reply: "@alice " + imageReply},
+		{text: ".g red apple", prompt: "red apple", reply: "@alice " + roomImageReply},
 		{text: ".g red apple", prompt: "red apple", reply: "/whisper @alice .\n" + imageReply, whisper: true},
-		{text: ".g   red  \"apple\"\nпо-русски  ", prompt: "red  \"apple\"\nпо-русски", reply: "@alice " + imageReply},
-		{text: ". g red apple", prompt: "red apple", reply: "@alice " + imageReply},
+		{text: ".g   red  \"apple\"\nпо-русски  ", prompt: "red  \"apple\"\nпо-русски", reply: "@alice " + roomImageReply},
+		{text: ". g red apple", prompt: "red apple", reply: "@alice " + roomImageReply},
 		{text: ". g red apple", prompt: "red apple", reply: "/whisper @alice .\n" + imageReply, whisper: true},
 	} {
 		frame := chatFrame(t, "alice", test.text)
@@ -321,7 +325,7 @@ func TestImageCommandKeepsRoomResponsive(t *testing.T) {
 	say(t, engine, "bob", ".say pong")
 	room.expect(t, "pong")
 	release()
-	room.expect(t, "@alice "+imageReply)
+	room.expect(t, "@alice "+roomImageReply)
 }
 
 func TestImageCommandAllowsOneImagePerRoom(t *testing.T) {
@@ -335,12 +339,12 @@ func TestImageCommandAllowsOneImagePerRoom(t *testing.T) {
 	room.expect(t, "@bob "+imageBusy)
 	servers.expectNoRequest(t)
 	release()
-	room.expect(t, "@alice "+imageReply)
+	room.expect(t, "@alice "+roomImageReply)
 	<-servers.uploads
 
 	say(t, engine, "bob", ".g dog")
 	servers.expectPrompt(t, "dog")
-	room.expect(t, "@bob "+imageReply)
+	room.expect(t, "@bob "+roomImageReply)
 	<-servers.uploads
 
 	servers.statuses(http.StatusInternalServerError, http.StatusOK)
@@ -350,7 +354,7 @@ func TestImageCommandAllowsOneImagePerRoom(t *testing.T) {
 	servers.statuses(http.StatusOK, http.StatusOK)
 	say(t, engine, "alice", ".g owl")
 	servers.expectPrompt(t, "owl")
-	room.expect(t, "@alice "+imageReply)
+	room.expect(t, "@alice "+roomImageReply)
 }
 
 type panickingTransport struct{}
@@ -380,7 +384,7 @@ func TestImageCommandOutlivesItsMessage(t *testing.T) {
 	cancel()
 	servers.expectPrompt(t, "cat")
 	release()
-	room.expect(t, "@alice "+imageReply)
+	room.expect(t, "@alice "+roomImageReply)
 }
 
 func TestImageCommandAfterRoomStops(t *testing.T) {
@@ -403,7 +407,7 @@ func TestImageCommandAfterRoomStops(t *testing.T) {
 	release()
 	select {
 	case got := <-room.refused:
-		if got != "@alice "+imageReply {
+		if got != "@alice "+roomImageReply {
 			t.Fatalf("reply after stop = %q", got)
 		}
 	case <-time.After(imageWait):
@@ -428,8 +432,8 @@ func TestImageCommandInReplica(t *testing.T) {
 	say(t, replica, "bob", ".g dog")
 	servers.expectPrompt(t, "dog")
 	release()
-	masterRoom.expect(t, "@alice "+imageReply)
-	replicaRoom.expect(t, "@bob "+imageReply)
+	masterRoom.expect(t, "@alice "+roomImageReply)
+	replicaRoom.expect(t, "@bob "+roomImageReply)
 }
 
 func TestImageCommandIgnoresBotMessages(t *testing.T) {
@@ -438,7 +442,7 @@ func TestImageCommandIgnoresBotMessages(t *testing.T) {
 	say(t, engine, "bot", ".g cat")
 	say(t, engine, "alice", ".g dog")
 	servers.expectPrompt(t, "dog")
-	room.expect(t, "@alice "+imageReply)
+	room.expect(t, "@alice "+roomImageReply)
 	if len(servers.prompts) != 0 {
 		t.Fatal("the bot's own message started an image")
 	}
@@ -533,7 +537,7 @@ func TestImageCommandUsesConfiguredSettings(t *testing.T) {
 		engine, room := newImageRoom(t, cfg)
 		say(t, engine, "alice", ".g cat")
 		s.expectPrompt(t, "cat")
-		room.expect(t, "@alice "+imageReply)
+		room.expect(t, "@alice "+roomImageReply)
 		if got := <-s.authorizations; got != "Bearer "+token {
 			t.Fatalf("authorization = %q", got)
 		}

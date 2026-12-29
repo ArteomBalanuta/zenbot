@@ -119,7 +119,7 @@ func TestImageServiceCreatesAndUploads(t *testing.T) {
 			if method != http.MethodPost || authorization != "Bearer "+imageTestToken || contentType != "application/json" {
 				t.Fatalf("generation request: method=%q authorization=%q content type=%q", method, authorization, contentType)
 			}
-			if len(sent) != 3 || sent["prompt"] != prompt || sent["size"] != "1024x1024" || sent["response_format"] != "b64_json" {
+			if len(sent) != 3 || sent["prompt"] != prompt || sent["size"] != "2048x1152" || sent["response_format"] != "b64_json" {
 				t.Fatalf("generation body = %#v", sent)
 			}
 			if uploadAuthorization != "" {
